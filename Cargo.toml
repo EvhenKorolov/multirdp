@@ -1,0 +1,48 @@
+[package]
+name = "multirdp"
+version = "0.1.0"
+license = "MIT"
+edition = "2021"
+description = "Несколько удалённых рабочих столов в одном окне"
+
+[lib]
+name = "multirdp_core"
+path = "src/lib.rs"
+
+[[bin]]
+name = "MultiRDP"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+# custom-protocol встраивает интерфейс в exe, поэтому хватает обычного `cargo build`.
+tauri = { version = "2", features = ["custom-protocol"] }
+tauri-plugin-single-instance = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rfd = "0.15"
+png = "0.17"
+base64 = "0.22"
+windows-core = "0.62"
+windows = { version = "0.62", features = [
+  "Win32_Foundation",
+  "Win32_Graphics_Dwm",
+  "Win32_Graphics_Gdi",
+  "Win32_NetworkManagement_IpHelper",
+  "Win32_Security_Credentials",
+  "Win32_Storage_Xps",
+  "Win32_System_Com",
+  "Win32_System_IO",
+  "Win32_System_LibraryLoader",
+  "Win32_System_Ole",
+  "Win32_System_Variant",
+  "Win32_UI_HiDpi",
+  "Win32_UI_Input_KeyboardAndMouse",
+  "Win32_UI_WindowsAndMessaging",
+] }
+
+[profile.release]
+strip = true
+lto = "thin"
