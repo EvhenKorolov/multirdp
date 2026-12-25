@@ -1,6 +1,6 @@
 //! Сеансы: их окна, состояние и переподключение. Всё, кроме `post`, работает в главном потоке.
 use crate::control::{Control, Event, Options};
-use crate::input;
+use crate::{hint, input};
 use multirdp_core::{policy, policy::Verdict, profiles::Profile};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
@@ -100,6 +100,8 @@ struct Session {
     attempt: Cell<u32>,
     was_up: Cell<bool>,
     asked: Cell<bool>,
+    /// Сервер не берёт сохранённые пароли, спрашиваем окном Windows.
+    prompt: Cell<bool>,
     net: Cell<(u32, i32)>,
     rect: Cell<Option<Rect>>,
     shown: Cell<bool>,
@@ -339,6 +341,7 @@ impl Session {
             attempt: Cell::new(0),
             was_up: Cell::new(false),
             asked: Cell::new(false),
+            prompt: Cell::new(false),
             net: Cell::new((0, 0)),
             rect: Cell::new(None),
             shown: Cell::new(false),
@@ -427,12 +430,13 @@ impl Session {
     }
 
     fn connect(&self, e: &Engine) {
-        self.asked.set(false);
+        // После отмены в окне Windows не показываем его по кругу.
+        self.asked.set(self.prompt.get());
         // Сеанс может подключаться и в фоне, тогда берём размер всей сцены.
         let size = self.rect.get().map_or(e.area.get(), |r| (r.w, r.h));
         self.size.set(size);
         self.seen.set(size);
-        self.set(e, Phase::Connecting, "");
+        self.set(e, Phase::Connecting, if self.prompt.get() { "Вставьте пароль в окно Windows: этот сервер не принимает сохранённые" } else { "" });
         let _ = unsafe { SetWindowPos(self.host, None, 0, 0, size.0, size.1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
         let (id, gen) = (self.id.clone(), self.gen.get());
         let result = Control::new(self.host, size, Box::new(move |ev| post(Msg::Rdp(id.clone(), gen, ev))))
@@ -440,6 +444,11 @@ impl Session {
                 let c = Rc::new(c);
                 *self.control.borrow_mut() = Some(c.clone());
                 let (profile, password) = (self.profile.borrow().clone(), self.password.borrow().clone());
+                if self.prompt.get() && !password.is_empty() {
+                    let user = profile.user.clone();
+                    let hint = hint::Hint { id: self.id.clone(), name: profile.name.clone(), host: profile.host.clone(), user, password: password.clone() };
+                    hint::show(&e.app, hint, unsafe { GetAncestor(self.host, GA_ROOT) });
+                }
                 let (size, dpi) = if profile.slow { (policy::small(size), 96) } else { (size, unsafe { GetDpiForWindow(self.host) }) };
                 c.connect(Options {
                     profile: &profile,
@@ -447,6 +456,7 @@ impl Session {
                     size,
                     dpi,
                     grab_keys: self.grab_keys.get(),
+                    prompt: self.prompt.get(),
                 })
             });
         if let Err(err) = result {
@@ -465,6 +475,7 @@ impl Session {
     fn event(&self, e: &Engine, ev: Event) {
         match ev {
             Event::Connected => {
+                hint::hide(&e.app, &self.id);
                 self.was_up.set(true);
                 self.set(e, Phase::Connected { since: Instant::now() }, "");
                 self.guard_at.set(Instant::now() + Duration::from_secs(30));
@@ -482,6 +493,7 @@ impl Session {
                 e.dirty.set(true);
             }
             Event::Disconnected(code) => {
+                hint::hide(&e.app, &self.id);
                 let Some(c) = self.control.borrow().clone() else { return };
                 let ext = c.extended_reason();
                 let mut verdict = policy::verdict(code, ext, self.was_up.get());
@@ -498,6 +510,11 @@ impl Session {
                     Verdict::Password => {
                         self.drop_control();
                         self.set(e, Phase::Password, "Сервер не принял логин или пароль");
+                    }
+                    Verdict::Prompt if !self.prompt.replace(true) => self.probe(e),
+                    Verdict::Prompt => {
+                        self.drop_control();
+                        self.set(e, Phase::Stopped, "Сервер требует вводить пароль при каждом входе");
                     }
                     Verdict::Ended(why) => {
                         self.drop_control();
@@ -715,7 +732,7 @@ impl Engine {
                 };
                 s.attempt.set(0);
                 s.was_up.set(false);
-                if password.is_none() && s.password.borrow().is_empty() {
+                if password.is_none() && s.password.borrow().is_empty() && !s.prompt.get() {
                     s.set(self, Phase::Password, "");
                 } else {
                     s.probe(self);
@@ -732,6 +749,7 @@ impl Engine {
                 if let Some(s) = self.find(&id) {
                     s.attach(self);
                     s.drop_control();
+                    hint::hide(&self.app, &id);
                     self.sessions.borrow_mut().retain(|x| x.id != id);
                     let _ = unsafe { DestroyWindow(s.host) };
                     self.dirty.set(true);
@@ -822,6 +840,7 @@ impl Engine {
                 for s in self.all() {
                     s.drop_control();
                 }
+                hint::forget_copied();
                 self.app.exit(0);
             }
         }

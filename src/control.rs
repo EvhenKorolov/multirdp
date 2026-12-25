@@ -130,6 +130,8 @@ pub struct Options<'a> {
     pub size: (i32, i32),
     pub dpi: u32,
     pub grab_keys: bool,
+    /// Пароль вводит пользователь в окне Windows, сохранённый не передаём.
+    pub prompt: bool,
 }
 
 pub struct Control {
@@ -197,7 +199,7 @@ impl Control {
 
         let a = c.child("AdvancedSettings9")?;
         a.put("RDPPort", p.port as i32)?;
-        if !o.password.is_empty() {
+        if !o.password.is_empty() && !o.prompt {
             a.put("ClearTextPassword", o.password)?;
         }
         a.put("EnableCredSspSupport", true)?;
@@ -248,17 +250,26 @@ impl Control {
             t.put("GatewayCredsSource", 0)?;
             t.put("GatewayUsername", user)?;
             t.put("GatewayDomain", domain)?;
-            if !o.password.is_empty() {
+            if !o.password.is_empty() && !o.prompt {
                 t.put("GatewayPassword", o.password)?;
             }
         }
 
         // Пароль спрашивает наше окно, системное только мешало бы переподключению.
+        // Исключение: сервер с политикой «всегда запрашивать пароль» верит только системному.
         let raw = Raw::new(&c.0, &NON_SCRIPTABLE5)?;
-        let ask = o.password.is_empty();
-        raw.put_bool(19, false)?; // PromptForCredentials
+        let ask = o.prompt || o.password.is_empty();
+        raw.put_bool(19, o.prompt)?; // PromptForCredentials
         raw.put_bool(47, false)?; // PromptForCredsOnClient
         raw.put_bool(63, ask)?; // AllowPromptingForCredentials
+        if o.prompt {
+            raw.put_bool(45, false)?; // AllowCredentialSaving: этот сервер сохранённое всё равно не примет
+            // UIParentWindowHandle: окно ввода открывается поверх нашего, а не где-то сзади.
+            unsafe {
+                let f: extern "system" fn(*mut c_void, HWND) -> HRESULT = std::mem::transmute(raw.slot(15));
+                f(raw.0.as_raw(), GetAncestor(self.hwnd, GA_ROOT)).ok()?;
+            }
+        }
 
         let (percent, device) = scale(o.dpi);
         let _ = self.extended("DesktopScaleFactor", percent);

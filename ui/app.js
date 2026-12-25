@@ -2,7 +2,8 @@ const { invoke } = window.__TAURI__.core, { listen } = window.__TAURI__.event;
 const win = window.__TAURI__.window.getCurrentWindow();
 const $ = s => document.querySelector(s);
 
-let profiles = [], settings = {}, page = '', full = false;
+let profiles = [], settings = {}, page = '', full = false, about = false;
+let version = '';
 const sessions = new Map(), shots = new Map();
 
 const ICONS = {
@@ -53,7 +54,7 @@ const call = (cmd, args) => invoke(cmd, args).catch(e => { toast(String(e)); thr
 
 /* ---------- Действия ---------- */
 function select(id) {
-  page = id;
+  page = id; about = false;
   render();
   if (!id) return;
   if (!sessions.has(id)) open(id); else invoke('act', { id, what: 'focus' });
@@ -90,7 +91,8 @@ function render() {
   document.body.classList.toggle('rail', settings.rail);
   renderNav(); renderBar();
   $('#page').hidden = !!page; $('#stage').hidden = !page;
-  page ? renderStage() : renderHome();
+  $('#info').classList.toggle('sel', about && !page);
+  page ? renderStage() : about ? renderAbout() : renderHome();
   sync();
 }
 
@@ -108,7 +110,7 @@ function renderNav() {
   };
   if (renderNav.drag) return;
   $('#nav').replaceChildren(
-    h('div', { class: `item home ${page ? '' : 'sel'}`, tabindex: 0, role: 'button', onclick: () => select(''), onkeydown: e => { if (e.key === 'Enter') select(''); }, title: settings.rail ? 'Обзор' : null }, h('div', { class: 'ico' }, icon('home')), h('div', { class: 'txt' }, h('b', {}, 'Обзор'))),
+    h('div', { class: `item home ${page || about ? '' : 'sel'}`, tabindex: 0, role: 'button', onclick: () => select(''), onkeydown: e => { if (e.key === 'Enter') select(''); }, title: settings.rail ? 'Обзор' : null }, h('div', { class: 'ico' }, icon('home')), h('div', { class: 'txt' }, h('b', {}, 'Обзор'))),
     h('div', { class: 'sep' }), ...profiles.map(item));
 }
 function move(id, before) {
@@ -152,6 +154,35 @@ function renderHome() {
     h('div', { class: 'cards' }, ...profiles.map(card)));
 }
 
+/* ---------- О программе ---------- */
+const update = { found: null, busy: '', percent: null, note: '' };
+function renderAbout() {
+  const f = update.found, go = h('button', { class: f ? 'primary' : '', disabled: !!update.busy, onclick: runUpdate }, f ? 'Установить' : 'Проверить');
+  const state = update.busy === 'check' ? 'Проверяю…' : update.busy === 'install' ? (update.percent == null ? 'Скачиваю…' : `Скачиваю, ${update.percent}%`) : f ? `Доступна версия ${f.version}` : update.note || `Установлена версия ${version}`;
+  const auto = h('input', { type: 'checkbox', onchange: e => { settings.auto_update = e.target.checked; saveSettings(); } }); auto.checked = settings.auto_update;
+  const logo = document.querySelector('.brand svg').cloneNode(true), link = (what, text) => h('button', { onclick: () => invoke('open_link', { what }) }, text);
+  const day = d => new Date(`${d}T12:00`).toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' });
+  const top = $('#page').scrollTop;
+  $('#page').replaceChildren(h('div', { class: 'about' },
+    h('section', { class: 'top' }, logo, h('div', {}, h('h1', {}, 'MultiRDP'), h('p', {}, `Версия ${version}. Несколько удалённых рабочих столов в одном окне.`)),
+      h('div', { class: 'row' }, link('home', 'Страница на GitHub'), link('issues', 'Сообщить о проблеме'))),
+    h('section', { class: 'upd' }, h('div', {}, h('b', {}, 'Обновления'), h('p', {}, state), f && opened().length ? h('p', {}, 'Программа перезапустится, открытые столы отключатся. Работа на серверах сохранится.') : null), go,
+      h('label', { class: 'check' }, auto, 'Проверять каждые 6 часов и ставить, когда окно свёрнуто и ничего не открыто')),
+    h('section', {}, h('h2', {}, 'Что нового'), ...CHANGELOG.map(r => h('div', { class: 'rel' }, h('h3', {}, r.version, h('span', {}, day(r.date) + (r.version === version ? ', установлена у вас' : ''))), h('ul', {}, ...r.items.map(t => h('li', {}, t))))))));
+  $('#page').scrollTop = top;
+}
+async function runUpdate() {
+  if (update.busy) return;
+  const install = !!update.found;
+  Object.assign(update, { busy: install ? 'install' : 'check', percent: null, note: '' }); redraw();
+  try {
+    if (install) await call('install_update');
+    else { update.found = await call('check_update'); if (!update.found) update.note = 'У вас последняя версия'; }
+  } catch { /* показано уведомлением */ }
+  update.busy = ''; redraw();
+}
+function redraw() { $('#info').classList.toggle('new', !!update.found); if (about && !page) renderAbout(); }
+
 function renderStage() {
   const stage = $('#stage');
   // Набранный пароль не должен пропасть, когда обновится соседний сеанс.
@@ -179,7 +210,7 @@ function message(p, s) {
   const thin = !p.slow && h('button', { class: 'quiet', title: 'Меньше трафика и терпеливее к задержкам', onclick: () => thrifty(p) }, 'Сеть медленная');
   if (!s) return say(h('h2', {}, p.name), h('p', {}, label(p)), row(h('button', { class: 'primary', onclick: () => open(p.id) }, 'Подключиться')));
   if (s.detached) return say(h('h2', {}, 'Открыт в отдельном окне'), row(h('button', { class: 'primary', onclick: () => act(p.id, 'focus') }, 'Показать окно'), h('button', { class: 'quiet', onclick: () => act(p.id, 'attach') }, 'Вернуть сюда')));
-  if (s.phase === 'connecting') return say(h('div', { class: 'ring' }), h('h2', {}, s.attempt ? 'Переподключение…' : 'Подключение…'), h('p', {}, p.slow ? `${p.host}. На медленной сети это может занять минуту.` : p.host), row(...[thin, stop].filter(Boolean)));
+  if (s.phase === 'connecting') return say(h('div', { class: 'ring' }), h('h2', {}, s.attempt ? 'Переподключение…' : 'Подключение…'), h('p', {}, s.note || (p.slow ? `${p.host}. На медленной сети это может занять минуту.` : p.host)), row(...[thin, stop].filter(Boolean)));
   if (s.phase === 'waiting') return say(h('div', { class: 'ring' }), h('h2', {}, s.note), h('p', { 'data-wait': p.id }, wait(s)), row(...[again('Подключиться сейчас'), thin, stop].filter(Boolean)));
   if (s.phase === 'password') {
     const form = h('form', { 'data-id': p.id, onsubmit: e => { e.preventDefault(); const f = e.target; call('password', { id: p.id, user: f.user.value.trim(), password: f.pass.value, remember: f.keep.checked }).then(reload); } },
@@ -259,6 +290,7 @@ $('#drop').onclick = () => {
   c.onclose = async () => { if (c.returnValue !== 'yes') return; $('#edit').close(); sessions.delete(p.id); shots.delete(p.id); await call('remove_profile', { id: p.id }); reload(); };
   c.returnValue = ''; dialog(c);
 };
+$('#info').onclick = () => { page = ''; about = true; render(); };
 $('#prefs').onclick = () => {
   const f = $('#settings form');
   for (const e of f.elements) if (e.name) e.type === 'checkbox' ? e.checked = settings[e.name] : e.value = settings[e.name];
@@ -277,7 +309,7 @@ function theme() { document.documentElement.dataset.theme = settings.theme === '
 light.onchange = theme;
 async function reload() {
   const s = await invoke('snapshot');
-  profiles = s.profiles; settings = s.settings;
+  profiles = s.profiles; settings = s.settings; version = s.version;
   theme(); render();
   return s;
 }
@@ -316,11 +348,13 @@ function hotkey(id) {
   });
   await listen('shot', ({ payload: [id, url] }) => {
     shots.set(id, url);
-    if (!page) return renderHome();
+    if (!page) return about ? undefined : renderHome();
     const back = document.querySelector(`[data-desk="${id}"] .back`);
     if (back) back.style.backgroundImage = `url(${url})`;
   });
   await listen('active', ({ payload }) => { if (page && page !== payload && find(payload)) { page = payload; render(); } });
+  await listen('update', ({ payload }) => { if (update.found?.version !== payload.version) toast(`Вышла версия ${payload.version}. Установить можно в разделе «О программе».`); update.found = payload; redraw(); });
+  await listen('update-progress', ({ payload }) => { update.percent = payload; redraw(); });
   await listen('hotkey', ({ payload }) => hotkey(payload));
   await listen('reveal', ({ payload }) => { document.body.classList.toggle('reveal', payload && full); renderBar(); sync(); });
   const s = await reload();

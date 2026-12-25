@@ -116,11 +116,13 @@ pub struct Settings {
     pub grab_keys: bool,
     pub rail: bool,
     pub tiles: bool,
+    /// Проверять обновления и ставить их, когда программа не нужна.
+    pub auto_update: bool,
 }
 
 impl Default for Settings {
     fn default() -> Self {
-        Settings { theme: "auto".into(), restore: true, hotkeys: true, grab_keys: false, rail: false, tiles: false }
+        Settings { theme: "auto".into(), restore: true, hotkeys: true, grab_keys: false, rail: false, tiles: false, auto_update: true }
     }
 }
 
@@ -196,6 +198,12 @@ mod tests {
 
     fn at(host: &str) -> Profile {
         Profile { host: host.into(), ..Default::default() }
+    }
+
+    #[test]
+    fn changelog_has_this_version() {
+        let first = include_str!("../ui/changelog.js").split("version: '").nth(1).unwrap_or("");
+        assert!(first.starts_with(concat!(env!("CARGO_PKG_VERSION"), "'")), "добавьте запись в ui/changelog.js");
     }
 
     #[test]

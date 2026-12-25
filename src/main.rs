@@ -2,7 +2,9 @@
 
 mod control;
 mod engine;
+mod hint;
 mod input;
+mod updates;
 
 use engine::{post, Layout, Msg};
 use multirdp_core::{
@@ -29,6 +31,7 @@ struct Snapshot {
     profiles: Vec<Item>,
     settings: Settings,
     open: Vec<String>,
+    version: &'static str,
 }
 
 fn save(db: &Store) -> Res<()> {
@@ -43,6 +46,7 @@ fn snapshot(db: Db) -> Snapshot {
         profiles: db.data.profiles.iter().map(item).collect(),
         settings: db.data.settings.clone(),
         open: db.data.open.clone(),
+        version: env!("CARGO_PKG_VERSION"),
     }
 }
 
@@ -168,6 +172,15 @@ fn fullscreen(window: tauri::WebviewWindow, on: bool) -> Res<()> {
     window.set_fullscreen(on).map_err(|e| e.to_string())
 }
 
+/// Открывает в браузере только наши страницы: адреса страница не передаёт.
+#[tauri::command]
+fn open_link(what: &str) {
+    use windows::{core::{w, HSTRING}, Win32::UI::{Shell::ShellExecuteW, WindowsAndMessaging::SW_SHOWNORMAL}};
+    let tail = match what { "releases" => "/releases", "issues" => "/issues", _ => "" };
+    let url = HSTRING::from(format!("https://github.com/EvhenKorolov/multirdp{tail}"));
+    unsafe { ShellExecuteW(None, w!("open"), &url, None, None, SW_SHOWNORMAL) };
+}
+
 /// Страница нарисована: показываем окно без белой вспышки.
 #[tauri::command]
 fn ready(window: tauri::WebviewWindow) {
@@ -183,6 +196,7 @@ fn main() {
                 let _ = w.set_focus();
             }
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             let dir = match std::env::var_os("MULTIRDP_DATA") {
                 Some(dir) => PathBuf::from(dir),
@@ -192,17 +206,24 @@ fn main() {
             let window = app.get_webview_window("main").ok_or("нет главного окна")?;
             engine::start(app.handle().clone(), window.hwnd()?, store.data.settings.hotkeys)?;
             app.manage(Mutex::new(store));
+            let handle = app.handle().clone();
+            std::thread::spawn(move || updates::run(handle));
             Ok(())
         })
-        .on_window_event(|_, event| {
+        .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 api.prevent_close();
-                post(Msg::Quit);
+                if window.label() == "hint" {
+                    let _ = window.hide();
+                } else {
+                    post(Msg::Quit);
+                }
             }
         })
         .invoke_handler(tauri::generate_handler![
             snapshot, save_profile, remove_profile, reorder, save_settings, import_rdp, open, close, password, act,
-            layout, fullscreen, ready
+            layout, fullscreen, ready, open_link, updates::check_update, updates::install_update,
+            hint::hint_list, hint::hint_password, hint::hint_copy, hint::hint_size, hint::hint_close
         ])
         .run(tauri::generate_context!())
         .expect("не удалось запустить приложение");

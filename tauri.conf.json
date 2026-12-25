@@ -30,7 +30,15 @@
     "targets": ["nsis"],
     "icon": ["icons/icon.ico"],
     "license": "MIT",
+    "createUpdaterArtifacts": true,
     "shortDescription": "Several remote desktops in one window",
     "windows": { "nsis": { "installMode": "currentUser", "languages": ["Russian", "Ukrainian", "English"] } }
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDQ3MTJENjhDRDRFOEMxNEMKUldSTXdlalVqTllTUjBtcHR6MDRQRWtibVB1d1pIajg0dFlKZFVjejhqNXFNQnZ3bExsNERKK2MK",
+      "endpoints": ["https://github.com/EvhenKorolov/multirdp/releases/latest/download/latest.json"],
+      "windows": { "installMode": "passive" }
+    }
   }
 }

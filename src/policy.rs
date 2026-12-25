@@ -7,6 +7,8 @@ pub enum Verdict {
     Retry,
     /// Сервер не принял логин или пароль.
     Password,
+    /// Пароль верный, но сервер требует ввести его в окне Windows, а не брать готовый.
+    Prompt,
     /// Сеанс закончен намеренно, переподключаться нельзя.
     Ended(&'static str),
     /// Ошибка, которую повтор не исправит. Текст берётся у системы.
@@ -32,7 +34,8 @@ pub fn verdict(code: i32, ext: i32, was_up: bool) -> Verdict {
     match code {
         1 => Verdict::Ended("Отключено"),
         2 => Verdict::Ended("Сеанс отключён на удалённом компьютере"),
-        2055 | 2567 | 8455 => Verdict::Password,
+        2055 | 2567 => Verdict::Password,
+        8455 => Verdict::Prompt,
         // Учётная запись отключена, ограничена, просрочена или заблокирована; нужен NLA.
         // Повторы здесь опасны: домен блокирует запись после нескольких неудач.
         2311 | 2823 | 2825 | 3079 | 3335 | 3591 | 3847 | 7175 | 8711 => Verdict::Failed,
@@ -85,6 +88,7 @@ mod tests {
             assert_ne!(verdict(code, 0, true), Verdict::Retry, "{code}");
         }
         assert_eq!(verdict(2055, 0, true), Verdict::Password);
+        assert_eq!(verdict(8455, 0, false), Verdict::Prompt);
     }
 
     #[test]
