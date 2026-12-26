@@ -2,7 +2,7 @@ const { invoke } = window.__TAURI__.core, { listen } = window.__TAURI__.event;
 const win = window.__TAURI__.window.getCurrentWindow();
 const $ = s => document.querySelector(s);
 
-let profiles = [], settings = {}, page = '', full = false, about = false;
+let profiles = [], settings = {}, page = '', full = false, view = ''; // view: '', 'about' или 'settings', когда не выбрано подключение
 let version = '';
 const sessions = new Map(), shots = new Map();
 
@@ -54,7 +54,7 @@ const call = (cmd, args) => invoke(cmd, args).catch(e => { toast(String(e)); thr
 
 /* ---------- Действия ---------- */
 function select(id) {
-  page = id; about = false;
+  page = id; view = '';
   render();
   if (!id) return;
   if (!sessions.has(id)) open(id); else invoke('act', { id, what: 'focus' });
@@ -91,8 +91,8 @@ function render() {
   document.body.classList.toggle('rail', settings.rail);
   renderNav(); renderBar();
   $('#page').hidden = !!page; $('#stage').hidden = !page;
-  $('#info').classList.toggle('sel', about && !page);
-  page ? renderStage() : about ? renderAbout() : renderHome();
+  $('#info').classList.toggle('sel', view === 'about' && !page); $('#prefs').classList.toggle('sel', view === 'settings' && !page);
+  page ? renderStage() : view === 'about' ? renderAbout() : view === 'settings' ? renderSettings() : renderHome();
   sync();
 }
 
@@ -110,7 +110,7 @@ function renderNav() {
   };
   if (renderNav.drag) return;
   $('#nav').replaceChildren(
-    h('div', { class: `item home ${page || about ? '' : 'sel'}`, tabindex: 0, role: 'button', onclick: () => select(''), onkeydown: e => { if (e.key === 'Enter') select(''); }, title: settings.rail ? 'Обзор' : null }, h('div', { class: 'ico' }, icon('home')), h('div', { class: 'txt' }, h('b', {}, 'Обзор'))),
+    h('div', { class: `item home ${page || view ? '' : 'sel'}`, tabindex: 0, role: 'button', onclick: () => select(''), onkeydown: e => { if (e.key === 'Enter') select(''); }, title: settings.rail ? 'Обзор' : null }, h('div', { class: 'ico' }, icon('home')), h('div', { class: 'txt' }, h('b', {}, 'Обзор'))),
     h('div', { class: 'sep' }), ...profiles.map(item));
 }
 function move(id, before) {
@@ -154,6 +154,66 @@ function renderHome() {
     h('div', { class: 'cards' }, ...profiles.map(card)));
 }
 
+/* ---------- Настройки ---------- */
+const setting = (name, value) => { settings[name] = value; saveSettings(); };
+function toggle(name, title, note) {
+  const box = h('input', { type: 'checkbox', role: 'switch', onchange: e => setting(name, e.target.checked) }); box.checked = settings[name];
+  return h('label', { class: 'opt' }, h('span', {}, h('b', {}, title), note && h('small', {}, note)), box);
+}
+function renderSettings() {
+  // Соседние сеансы обновляются постоянно, а набранное здесь пропасть не должно.
+  const key = JSON.stringify(profiles.map(p => [p.id, p.name, p.host, p.port, p.hue]));
+  if ($('#page .prefs') && renderSettings.key === key) return;
+  renderSettings.key = key;
+  const themes = h('div', { class: 'themes', role: 'radiogroup', 'aria-label': 'Тема' }, ...[['auto', 'Как в Windows'], ['light', 'Светлая'], ['dark', 'Тёмная']].map(([id, name]) =>
+    h('button', { role: 'radio', 'data-id': id, 'aria-checked': String(settings.theme === id), onclick: e => {
+      setting('theme', id); theme();
+      for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-checked', String(b.dataset.id === id));
+    } }, h('i', { class: `mini ${id}` }), name)));
+  const keys = [[['Ctrl', 'Alt', '1…9'], 'Подключение по номеру в списке'], [['Ctrl', 'Alt', '← →'], 'Соседнее открытое подключение'], [['Ctrl', 'Alt', 'Enter'], 'Во весь экран и обратно'], [['Ctrl', 'Alt', 'Home'], 'Обзор'], [['Ctrl', 'Alt', 'End'], 'Ctrl+Alt+Del на удалённом компьютере']];
+  $('#page').replaceChildren(h('div', { class: 'about prefs' },
+    h('h1', {}, 'Настройки'),
+    h('section', {}, h('h2', {}, 'Логины и пароли'), h('p', { class: 'lead' }, 'С ними программа входит сама. Если сервер требует вводить пароль вручную, они появятся в подсказке рядом с окном Windows. Пароли хранит диспетчер учётных данных Windows.'),
+      profiles.length ? h('div', {}, ...profiles.map(login)) : h('p', {}, 'Подключений пока нет.'),
+      h('div', { class: 'row' }, h('button', { onclick: () => edit() }, 'Добавить подключение'), h('button', { class: 'quiet', onclick: importFiles }, 'Импорт файлов .rdp'))),
+    h('section', {}, h('h2', {}, 'Тема'), themes),
+    h('section', {}, h('h2', {}, 'Работа'),
+      toggle('restore', 'Открывать прошлые подключения при запуске'),
+      toggle('grab_keys', 'Передавать Alt+Tab и клавишу Win на удалённый компьютер', 'Действует со следующего подключения'),
+      toggle('auto_update', 'Обновлять программу автоматически', 'Ставит новую версию, когда окно свёрнуто и ничего не открыто')),
+    h('section', {}, h('h2', {}, 'Горячие клавиши'), toggle('hotkeys', 'Включить', 'Работают, пока открыто окно программы или рабочий стол'),
+      h('dl', { class: 'keys' }, ...keys.flatMap(([k, what]) => [h('dt', {}, ...k.map(x => h('kbd', {}, x))), h('dd', {}, what)])))));
+}
+/* Строка с логином и паролем одного подключения. */
+function login(p) {
+  const user = h('input', { value: p.user, autocomplete: 'off', spellcheck: 'false', placeholder: 'user или DOMAIN\\user', 'aria-label': 'Логин' });
+  const pass = h('input', { type: 'password', autocomplete: 'new-password', 'aria-label': 'Пароль' });
+  const eye = h('button', { type: 'button', class: 'quiet', onclick: () => { const on = pass.type === 'password'; pass.type = on ? 'text' : 'password'; eye.textContent = on ? 'Скрыть' : 'Показать'; } }, 'Показать');
+  const save = h('button', { class: 'primary' }, 'Сохранить'), forget = h('button', { type: 'button', class: 'danger ghost', onclick: () => store('') }, 'Удалить пароль');
+  const state = h('span', { class: 'state' }), now = () => find(p.id) ?? p;
+  const mark = () => {
+    const { saved, user: was } = now();
+    pass.placeholder = saved ? 'Сохранён' : 'Не задан';
+    state.textContent = saved ? 'Пароль сохранён' : 'Пароль не задан'; state.classList.toggle('ok', saved);
+    save.hidden = !pass.value && user.value.trim() === was; eye.hidden = !pass.value; forget.hidden = !saved || !!pass.value;
+  };
+  const store = async password => {
+    const { saved, ...profile } = now();
+    await call('save_profile', { profile: { ...profile, user: user.value.trim() }, password });
+    pass.value = ''; pass.type = 'password'; eye.textContent = 'Показать';
+    profiles = (await invoke('snapshot')).profiles;
+    user.value = now().user; mark();
+    const s = sessions.get(p.id);
+    if (password !== '' && s && ['password', 'stopped'].includes(s.phase)) open(p.id);
+    toast(password === '' ? `Пароль для «${p.name}» удалён` : `Сохранено для «${p.name}»` + (s?.phase === 'connected' ? '. Подействует при следующем подключении.' : ''));
+  };
+  const row = h('form', { class: 'login', 'data-hue': p.hue, oninput: mark, onsubmit: e => { e.preventDefault(); if (!save.hidden) store(pass.value || null).catch(() => {}); } },
+    h('div', { class: 'who' }, h('div', { class: 'ico' }, initials(p.name)), h('div', { class: 'txt' }, h('b', {}, p.name), h('span', {}, p.port === 3389 ? p.host : `${p.host}:${p.port}`)), state),
+    h('div', { class: 'cols two' }, h('label', {}, 'Логин', user), h('label', {}, 'Пароль', pass)), h('div', { class: 'row' }, save, eye, forget));
+  mark();
+  return row;
+}
+
 /* ---------- О программе ---------- */
 const update = { found: null, busy: '', percent: null, note: '' };
 function renderAbout() {
@@ -181,7 +241,7 @@ async function runUpdate() {
   } catch { /* показано уведомлением */ }
   update.busy = ''; redraw();
 }
-function redraw() { $('#info').classList.toggle('new', !!update.found); if (about && !page) renderAbout(); }
+function redraw() { $('#info').classList.toggle('new', !!update.found); if (view === 'about' && !page) renderAbout(); }
 
 function renderStage() {
   const stage = $('#stage');
@@ -278,7 +338,7 @@ $('#edit form').onsubmit = async e => {
   try {
     const id = await invoke('save_profile', { profile, password: f.password.value || null });
     await reload(); $('#edit').close();
-    if (!editing.id) select(id);
+    if (!editing.id) { if (view !== 'settings') select(id); }
     else if (sessions.has(id) && sessions.get(id).phase !== 'connected') open(id);
     else if (sessions.has(id)) toast('Изменения подействуют при следующем подключении');
   } catch (err) { fail(String(err)); }
@@ -290,14 +350,8 @@ $('#drop').onclick = () => {
   c.onclose = async () => { if (c.returnValue !== 'yes') return; $('#edit').close(); sessions.delete(p.id); shots.delete(p.id); await call('remove_profile', { id: p.id }); reload(); };
   c.returnValue = ''; dialog(c);
 };
-$('#info').onclick = () => { page = ''; about = true; render(); };
-$('#prefs').onclick = () => {
-  const f = $('#settings form');
-  for (const e of f.elements) if (e.name) e.type === 'checkbox' ? e.checked = settings[e.name] : e.value = settings[e.name];
-  dialog($('#settings'));
-};
-$('#settings form').onchange = e => { settings[e.target.name] = e.target.type === 'checkbox' ? e.target.checked : e.target.value; saveSettings(); theme(); };
-$('#import').onclick = () => { $('#settings').close(); importFiles(); };
+$('#info').onclick = () => { page = ''; view = 'about'; render(); };
+$('#prefs').onclick = () => { page = ''; view = 'settings'; render(); };
 async function importFiles() {
   const n = await call('import_rdp');
   if (n) { await reload(); toast(`Добавлено: ${n}. Пароли введите при первом подключении.`); }
@@ -348,7 +402,7 @@ function hotkey(id) {
   });
   await listen('shot', ({ payload: [id, url] }) => {
     shots.set(id, url);
-    if (!page) return about ? undefined : renderHome();
+    if (!page) return view ? undefined : renderHome();
     const back = document.querySelector(`[data-desk="${id}"] .back`);
     if (back) back.style.backgroundImage = `url(${url})`;
   });

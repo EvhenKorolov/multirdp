@@ -1,6 +1,6 @@
 [package]
 name = "multirdp"
-version = "0.1.1"
+version = "0.1.2"
 license = "MIT"
 edition = "2021"
 description = "Несколько удалённых рабочих столов в одном окне"

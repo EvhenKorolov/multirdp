@@ -110,9 +110,21 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .about .upd { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px } .about .upd > div { flex: 1 1 220px } .about .upd .check { flex-basis: 100%; margin: 0 }
 .rel h3 { font-size: 15px; font-weight: 600; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px } .rel h3 span { color: var(--dim); font-size: 12.5px; font-weight: 400 } .rel ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 5px } .rel + .rel { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line) } .about h2 { margin-bottom: 14px }
 
+/* Настройки */
+#prefs.sel { background: var(--raise); color: var(--text) } .prefs h1 { margin: 6px 0 4px } .prefs h2 { margin-bottom: 12px } .prefs .lead { margin: -6px 0 6px }
+.login { padding: 16px 0 14px; border-bottom: 1px solid var(--line) } .login .ico { color: var(--text); background: color-mix(in srgb, var(--hue) 30%, var(--card)) } .login .ico::after { display: none }
+.who { display: flex; align-items: center; gap: 12px; margin-bottom: 12px } .who .state { flex: none; font-size: 12.5px; color: var(--dim); display: flex; align-items: center; gap: 7px } .who .state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--empty) } .who .state.ok::before { background: var(--good) }
+.login label { margin: 0 } .login .row { margin-top: 10px } .login .row:not(:has(:not([hidden]))) { display: none }
+.themes { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px } .themes button { padding: 8px 8px 10px; border-radius: 12px; background: none; font-weight: 500; color: var(--dim) } .themes button:hover { background: var(--raise) } .themes [aria-checked=true] { color: var(--text); border-color: var(--h0); box-shadow: 0 0 0 1px var(--h0) }
+.mini { display: block; height: 74px; border-radius: 7px; margin-bottom: 9px; border: 1px solid var(--line); --a: #15191c; --b: #101315; --c: #2c353b; background: linear-gradient(var(--c), var(--c)) 85% 24% / 52% 14% no-repeat, linear-gradient(var(--c), var(--c)) 85% 68% / 52% 36% no-repeat, linear-gradient(90deg, var(--a) 28%, var(--b) 28%) }
+.mini.light { --a: #dde3e6; --b: #f7f9fa; --c: #cbd4d9 } .mini.auto { background: linear-gradient(115deg, #f7f9fa 50%, #15191c 50%) }
+.opt { display: flex; align-items: center; gap: 18px; padding: 12px 0; margin: 0; color: var(--text); font-size: 14px; cursor: pointer } .opt + .opt { border-top: 1px solid var(--line) } .opt span { flex: 1 } .opt b { font-weight: 500; display: block } .opt small { color: var(--dim); font-size: 12.5px }
+.opt input { appearance: none; flex: none; width: 40px; height: 22px; margin: 0; border-radius: 11px; background: var(--empty); position: relative; cursor: pointer; transition: background .15s } .opt input::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s } .opt input:checked { background: var(--h0) } .opt input:checked::after { transform: translateX(18px) }
+.keys { margin-top: 10px; align-items: center; gap: 9px 18px } .keys dt { display: flex; gap: 4px } kbd { font: 600 12px "Segoe UI", sans-serif; padding: 3px 8px; border-radius: 6px; background: var(--raise); border: 1px solid var(--line); border-bottom-width: 2px }
+
 /* Диалоги */
 dialog { margin: auto; width: 400px; max-width: calc(100vw - 24px); max-height: calc(100vh - 24px); overflow-y: auto; border: 1px solid var(--line); border-radius: 16px; background: var(--card); color: var(--text); padding: 24px; box-shadow: 0 20px 60px #0007 }
-dialog::backdrop { background: #0009 } #edit { width: 540px } #settings { width: 480px } dialog h2 { margin-bottom: 16px }
+dialog::backdrop { background: #0009 } #edit { width: 540px } dialog h2 { margin-bottom: 16px }
 .sub { color: var(--dim); overflow-wrap: anywhere } .wrong { color: var(--badtext); margin-bottom: 12px }
 label { display: block; color: var(--dim); font-size: 13px; margin-bottom: 12px }
 input:not([type=checkbox]), select { display: block; width: 100%; height: 41px; margin-top: 4px; font: inherit; font-size: 15px; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 9px; padding: 0 11px; user-select: text }
@@ -126,5 +138,5 @@ summary { cursor: pointer; font-weight: 600; margin-bottom: 14px }
 menu { display: flex; gap: 8px; padding: 0; margin-top: 18px; justify-content: flex-end } menu i { flex: 1 }
 dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-size: 13px } dt { font-weight: 600 } dd { color: var(--dim) }
 #toast { position: fixed; right: 20px; bottom: 20px; max-width: 360px; padding: 12px 16px; border-radius: 12px; background: var(--raise); border: 1px solid var(--line); box-shadow: 0 10px 30px #0006; z-index: 7 }
-@media (max-width: 760px) { #page { padding: 4px 14px 18px } #bar { padding-left: 16px } .cols.two { grid-template-columns: 1fr } }
+@media (max-width: 760px) { #page { padding: 4px 14px 18px } #bar { padding-left: 16px } .cols.two { grid-template-columns: 1fr } .login .cols { gap: 10px } .who { flex-wrap: wrap } .who .txt { flex-basis: calc(100% - 48px) } .keys { grid-template-columns: 1fr; gap: 5px } .keys dd { margin-bottom: 8px } }
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }

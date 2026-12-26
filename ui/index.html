@@ -70,17 +70,5 @@
 <dialog id="confirm">
   <form method="dialog"><h2></h2><p class="sub"></p><menu><button class="quiet" value="no">Отмена</button><button class="danger" value="yes">Удалить</button></menu></form>
 </dialog>
-<dialog id="settings">
-  <form method="dialog">
-    <h2>Настройки</h2>
-    <label>Тема<select name="theme"><option value="auto">Как в Windows</option><option value="dark">Тёмная</option><option value="light">Светлая</option></select></label>
-    <label class="check"><input name="restore" type="checkbox"> При запуске открывать прошлые подключения</label>
-    <label class="check"><input name="grab_keys" type="checkbox"> Передавать Alt+Tab и клавишу Win на удалённый компьютер</label>
-    <p class="hint">Действует со следующего подключения.</p>
-    <label class="check"><input name="hotkeys" type="checkbox"> Горячие клавиши</label>
-    <dl><dt>Ctrl+Alt+1…9</dt><dd>подключение по номеру в списке</dd><dt>Ctrl+Alt+← →</dt><dd>соседнее открытое подключение</dd><dt>Ctrl+Alt+Enter</dt><dd>во весь экран и обратно</dd><dt>Ctrl+Alt+Home</dt><dd>обзор</dd><dt>Ctrl+Alt+End</dt><dd>Ctrl+Alt+Del на удалённом компьютере</dd></dl>
-    <menu><button type="button" class="quiet" id="import">Импорт файлов .rdp</button><i></i><button class="primary">Готово</button></menu>
-  </form>
-</dialog>
 </body>
 </html>

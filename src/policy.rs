@@ -24,7 +24,8 @@ pub fn verdict(code: i32, ext: i32, was_up: bool) -> Verdict {
         4 => return Verdict::Ended("Вышло время, отведённое на сеанс"),
         5 => return Verdict::Ended("К этому сеансу подключились с другого компьютера"),
         7 | 9 => return Verdict::Ended("Сервер не разрешает этому пользователю удалённый вход"),
-        10 => return Verdict::Password,
+        // Сервер требует ввести пароль заново. Приходит вместе с 8455, пароль при этом верный.
+        10 if !matches!(code, 2055 | 2567) => return Verdict::Prompt,
         11 => return Verdict::Ended("Сеанс отключён на удалённом компьютере"),
         12 => return Verdict::Ended("Вы вышли из системы на удалённом компьютере"),
         // Ошибки лицензирования.
@@ -88,7 +89,9 @@ mod tests {
             assert_ne!(verdict(code, 0, true), Verdict::Retry, "{code}");
         }
         assert_eq!(verdict(2055, 0, true), Verdict::Password);
+        assert_eq!(verdict(2055, 10, false), Verdict::Password);
         assert_eq!(verdict(8455, 0, false), Verdict::Prompt);
+        assert_eq!(verdict(8455, 10, false), Verdict::Prompt);
     }
 
     #[test]
