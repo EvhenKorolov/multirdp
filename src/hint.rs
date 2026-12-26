@@ -205,6 +205,16 @@ unsafe fn open_clipboard() -> windows::core::Result<()> {
     OpenClipboard(None)
 }
 
+/// Текст из буфера обмена.
+pub fn clipboard() -> Option<String> {
+    unsafe {
+        open_clipboard().ok()?;
+        let text = text();
+        let _ = CloseClipboard();
+        text
+    }
+}
+
 /// Текст в уже открытом буфере.
 unsafe fn text() -> Option<String> {
     let block = HGLOBAL(GetClipboardData(UNICODE_TEXT).ok()?.0);

@@ -5,7 +5,7 @@ use crate::widget::float;
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
 use windows::Win32::Foundation::RECT;
 
-const SIZE: (f64, f64) = (560.0, 44.0);
+const SIZE: (f64, f64) = (700.0, 44.0);
 
 /// Готовит окно заранее. Из главного потока WebView2 создавать нельзя.
 pub fn prepare(app: &AppHandle) {
@@ -49,6 +49,7 @@ pub fn hide(app: &AppHandle) {
 pub fn bar(app: AppHandle, id: String, what: String) {
     match what.as_str() {
         "window" => post(Msg::Toggle(id)),
+        "paste" => post(Msg::Paste(id)),
         "min" => post(Msg::Minimize(id)),
         "attach" => {
             crate::tray::show(&app);

@@ -1,12 +1,19 @@
-//! Имя домена, которое сервер сообщает о себе до входа. Нужно для логина без домена:
-//! если в Windows вошли учётной записью Microsoft, компонент сам дописывает к нему
-//! «MicrosoftAccount», и доменный сервер такого пользователя не находит.
+//! Имена, которые сервер сообщает о себе до входа: своё и домена. Логин без домена можно
+//! понять двояко, как локальный или доменный. Перебирать нельзя: лишняя неудача приближает
+//! блокировку записи. Поэтому показываем оба имени, а выбирает пользователь.
 use std::io::{Read, Write};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::time::Duration;
 
-/// Спрашивает у сервера имя домена. Логин и пароль при этом не отправляются.
-pub fn ask(host: &str, port: u16) -> Option<String> {
+#[derive(serde::Serialize, Clone, Debug, PartialEq)]
+pub struct Names {
+    pub server: String,
+    /// Пусто, если сервер не в домене.
+    pub domain: String,
+}
+
+/// Спрашивает у сервера его имена. Логин и пароль при этом не отправляются.
+pub fn ask(host: &str, port: u16) -> Option<Names> {
     let wait = Duration::from_secs(5);
     let mut tcp = (host, port).to_socket_addrs().ok()?.find_map(|a| TcpStream::connect_timeout(&a, wait).ok())?;
     tcp.set_read_timeout(Some(wait)).ok()?;
@@ -33,8 +40,8 @@ pub fn ask(host: &str, port: u16) -> Option<String> {
             Ok(n) if n > 0 => len += n,
             _ => break,
         }
-        if let Some(domain) = parse(&reply[..len]) {
-            return Some(domain);
+        if let Some(names) = parse(&reply[..len]) {
+            return Some(names);
         }
     }
     None
@@ -51,25 +58,32 @@ fn hello() -> Vec<u8> {
     der(0x30, &[der(0xA0, &der(2, &[6])), token].concat())
 }
 
-/// Достаёт имя домена NetBIOS из ответа NTLM. None, если ответ пришёл не целиком.
-fn parse(reply: &[u8]) -> Option<String> {
+/// Достаёт имена NetBIOS из ответа NTLM. None, если ответ пришёл не целиком.
+fn parse(reply: &[u8]) -> Option<Names> {
     let start = reply.windows(12).position(|w| w == b"NTLMSSP\0\x02\0\0\0")?;
     let msg = &reply[start..];
     let word = |b: &[u8], i: usize| Some(u16::from_le_bytes(b.get(i..i + 2)?.try_into().ok()?) as usize);
     let (len, at) = (word(msg, 40)?, word(msg, 44)?);
     let mut info = msg.get(at..at + len)?;
+    let (mut server, mut domain) = (String::new(), String::new());
     loop {
         let (kind, len) = (word(info, 0)?, word(info, 2)?);
         let value = info.get(4..4 + len)?;
         match kind {
-            0 => return None,
-            2 => {
+            0 => break,
+            1 | 2 => {
                 let units: Vec<u16> = value.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();
-                return String::from_utf16(&units).ok().filter(|d| !d.is_empty());
+                *if kind == 1 { &mut server } else { &mut domain } = String::from_utf16(&units).ok()?;
             }
-            _ => info = &info[4 + len..],
+            _ => {}
         }
+        info = &info[4 + len..];
     }
+    // Вне домена сервер называет вместо домена сам себя.
+    if domain.eq_ignore_ascii_case(&server) {
+        domain.clear();
+    }
+    (!server.is_empty() || !domain.is_empty()).then_some(Names { server, domain })
 }
 
 #[cfg(test)]
@@ -95,8 +109,8 @@ mod tests {
         msg.extend(56u32.to_le_bytes());
         msg.extend([0; 8]);
         msg.extend(&info);
-        assert_eq!(parse(&msg).as_deref(), Some("CORP"));
-        for cut in 0..msg.len() - info.len() + 10 {
+        assert_eq!(parse(&msg), Some(Names { server: "SRV".into(), domain: "CORP".into() }));
+        for cut in 0..msg.len() {
             assert_eq!(parse(&msg[..cut]), None);
         }
     }

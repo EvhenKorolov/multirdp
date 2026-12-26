@@ -3,13 +3,13 @@ const win = window.__TAURI__.window.getCurrentWindow();
 const $ = s => document.querySelector(s);
 
 let profiles = [], groups = [], settings = {}, page = '', full = false, view = ''; // view: '', 'about' или 'settings', когда не выбрано подключение
-let version = '', reach = {}, query = '';
+let version = '', reach = {}, query = '', hasVpn = false;
 const sessions = new Map(), shots = new Map();
 
 const ICONS = {
   all: 'M5 5l7 7-7 7M12 5l7 7-7 7', fold: 'M6 9l6 6 6-6', home: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z', desk: 'M3 5h18v11H3zM9 20h6M12 16v4', edit: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3',
   tiles: 'M4 5h7v14H4zM13 5h7v6h-7zM13 13h7v6h-7z', pop: 'M13 5h6v6M19 5l-8 8M17 14v5H5V7h5', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
-  keys: 'M3 7h18v10H3zM7 14h10M7 10.500h.01M11 10.500h.01M15 10.500h.01', off: 'M12 4v8M6.600 7.500a8 8 0 1 0 10.800 0', x: 'M6 6l12 12M18 6L6 18',
+  type: 'M5 6h14M12 6v13M9 19h6', keys: 'M3 7h18v10H3zM7 14h10M7 10.500h.01M11 10.500h.01M15 10.500h.01', off: 'M12 4v8M6.600 7.500a8 8 0 1 0 10.800 0', x: 'M6 6l12 12M18 6L6 18',
 };
 
 /* Создаёт элемент. Текст всегда попадает в textContent, поэтому имена не станут разметкой. */
@@ -48,8 +48,9 @@ function label(p) {
   return s.phase === 'password' ? 'Нужен пароль' : 'Отключено';
 }
 
-function toast(text) {
-  const t = $('#toast'); t.textContent = text; t.hidden = false;
+/* `top`: поверх рабочего стола страницу не видно, поэтому пишем в заголовке окна. */
+function toast(text, top = false) {
+  const t = $('#toast'); t.textContent = text; t.hidden = false; t.classList.toggle('top', top);
   clearTimeout(toast.t); toast.t = setTimeout(() => t.hidden = true, 5000);
 }
 const call = (cmd, args) => invoke(cmd, args).catch(e => { toast(String(e)); throw e; });
@@ -103,8 +104,8 @@ function render() {
   document.body.classList.toggle('rail', settings.rail);
   renderNav(); renderBar();
   $('#page').hidden = !!page; $('#stage').hidden = !page;
-  $('#info').classList.toggle('sel', view === 'about' && !page); $('#prefs').classList.toggle('sel', view === 'settings' && !page);
-  page ? renderStage() : view === 'about' ? renderAbout() : view === 'settings' ? renderSettings() : renderHome();
+  $('#info').classList.toggle('sel', view === 'about' && !page); $('#prefs').classList.toggle('sel', view === 'settings' && !page); $('#log').classList.toggle('sel', view === 'journal' && !page);
+  page ? renderStage() : view === 'about' ? renderAbout() : view === 'settings' ? renderSettings() : view === 'journal' ? renderJournal() : renderHome();
   sync();
 }
 
@@ -156,6 +157,7 @@ function renderBar() {
   const live = s?.phase === 'connected';
   $('#acts').replaceChildren(...[
     p && opened().length > 1 && tool('tiles', 'Все рядом', () => setTiles(!settings.tiles), settings.tiles),
+    live && tool('type', 'Набрать текст из буфера обмена нажатиями клавиш (Ctrl+Alt+Insert)', () => act(page, 'paste')),
     live && tool('keys', 'Отправить Ctrl+Alt+Del', () => act(page, 'cad')),
     s && !full && (s.detached ? tool('pop', 'Вернуть в это окно', () => act(page, 'attach')) : tool('pop', 'Открыть в отдельном окне', () => act(page, 'detach'))),
     p && s && tool('full', full ? 'Выйти из полного экрана (Ctrl+Alt+Enter)' : 'Во весь экран (Ctrl+Alt+Enter)', () => setFull(!full)),
@@ -223,7 +225,7 @@ function renderSettings() {
       setting('theme', id); theme();
       for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-checked', String(b.dataset.id === id));
     } }, h('i', { class: `mini ${id}` }), name)));
-  const keys = [[['Ctrl', 'Alt', '1…9'], 'Подключение по номеру в списке'], [['Ctrl', 'Alt', '← →'], 'Соседнее открытое подключение'], [['Ctrl', 'Alt', 'Enter'], 'Во весь экран и обратно'], [['Ctrl', 'Alt', 'Home'], 'Обзор'], [['Ctrl', 'Alt', 'End'], 'Ctrl+Alt+Del на удалённом компьютере']];
+  const keys = [[['Ctrl', 'Alt', '1…9'], 'Подключение по номеру в списке'], [['Ctrl', 'Alt', '← →'], 'Соседнее открытое подключение'], [['Ctrl', 'Alt', 'Enter'], 'Во весь экран и обратно'], [['Ctrl', 'Alt', 'Home'], 'Обзор'], [['Ctrl', 'Alt', 'Insert'], 'Набрать текст из буфера обмена нажатиями клавиш'], [['Ctrl', 'Alt', 'End'], 'Ctrl+Alt+Del на удалённом компьютере']];
   $('#page').replaceChildren(h('div', { class: 'about prefs' },
     h('h1', {}, 'Настройки'),
     h('section', {}, h('h2', {}, 'Логины и пароли'), h('p', { class: 'lead' }, 'С ними программа входит сама. Если сервер требует вводить пароль вручную, они появятся в подсказке рядом с окном Windows. Пароли хранит диспетчер учётных данных Windows.'),
@@ -243,7 +245,17 @@ function renderSettings() {
       toggle('widget_open_only', 'Только открытые подключения'),
       toggle('widget_top', 'Поверх других окон', 'Над окном во весь экран виджет прячется')),
     h('section', {}, h('h2', {}, 'Горячие клавиши'), toggle('hotkeys', 'Включить', 'Работают, пока открыто окно программы или рабочий стол'),
-      h('dl', { class: 'keys' }, ...keys.flatMap(([k, what]) => [h('dt', {}, ...k.map(x => h('kbd', {}, x))), h('dd', {}, what)])))));
+      h('dl', { class: 'keys' }, ...keys.flatMap(([k, what]) => [h('dt', {}, ...k.map(x => h('kbd', {}, x))), h('dd', {}, what)]))),
+    h('section', {}, h('h2', {}, 'Копия настроек'), h('p', { class: 'lead' }, 'Подключения, группы и настройки в одном файле, чтобы перенести их на другой компьютер. Паролей в файле нет, их нужно будет ввести заново.'),
+      h('div', { class: 'row' }, h('button', { onclick: exportSettings }, 'Сохранить в файл'), h('button', { onclick: importSettings }, 'Загрузить из файла')))));
+}
+async function exportSettings() { if (await call('export_settings')) toast('Копия настроек сохранена'); }
+async function importSettings() {
+  const n = await call('import_settings');
+  if (n == null) return;
+  renderSettings.key = '';
+  await reload();
+  toast(n ? `Настройки загружены. Добавлено подключений: ${n}` : 'Настройки загружены. Новых подключений в файле нет');
 }
 /* Общий логин группы правится в её окне: он действует сразу на несколько строк ниже. */
 const groupRow = g => h('div', { class: 'grow' }, h('div', { class: 'txt' }, h('b', {}, g.name), h('span', {}, g.user ? `Общий логин ${g.user}, пароль ${g.saved ? 'сохранён' : 'не задан'}` : 'Общего логина нет')), h('button', { onclick: () => editGroup(g) }, 'Изменить'));
@@ -279,6 +291,26 @@ function login(p) {
     h('div', { class: 'cols two' }, h('label', {}, 'Логин', user), h('label', {}, 'Пароль', pass)), h('div', { class: 'row' }, save, eye, forget));
   mark();
   return row;
+}
+
+/* ---------- Журнал ---------- */
+const span = s => s < 60 ? `${s} с` : s < 3600 ? `${Math.floor(s / 60)} мин` : `${Math.floor(s / 3600)} ч ${Math.floor(s % 3600 / 60)} мин`;
+async function renderJournal() {
+  const list = (await invoke('journal')).reverse();
+  if (page || view !== 'journal') return;
+  const time = t => new Date(t * 1000).toLocaleTimeString('ru', { hour: '2-digit', minute: '2-digit' });
+  const day = t => new Date(t * 1000).toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' });
+  const days = Map.groupBy(list, e => day(e.at)), top = $('#page').scrollTop;
+  const row = e => {
+    const open = e.up && !e.end && !e.why;
+    const what = open ? 'Сейчас открыт' : e.why + (e.times > 1 ? `. Попыток: ${e.times}` : '');
+    return h('div', { class: `jr ${open ? 'on' : e.up ? '' : 'bad'}` }, h('time', {}, time(e.at) + (e.end && time(e.end) !== time(e.at) ? `–${time(e.end)}` : '')), h('i', { class: 'dot' }), h('div', { class: 'txt' }, h('b', {}, find(e.id)?.name ?? e.name), h('span', {}, what)),
+      h('small', {}, !e.up ? 'Не подключился' : e.end ? span(e.end - e.at) : ''));
+  };
+  $('#page').replaceChildren(h('div', { class: 'about journal' },
+    h('div', { class: 'title' }, h('h1', {}, 'Журнал'), list.length > 0 && h('button', { class: 'quiet', onclick: () => ask('Очистить журнал?', 'Записи об открытых сейчас столах останутся.', async () => { await call('clear_journal'); renderJournal(); }, 'Очистить') }, 'Очистить')),
+    ...(list.length ? [...days].map(([d, all]) => h('section', {}, h('h2', {}, d), ...all.map(row))) : [h('section', {}, h('p', {}, 'Пока пусто. Здесь будет видно, когда вы подключались, сколько работали и почему связь оборвалась.'))])));
+  $('#page').scrollTop = top;
 }
 
 /* ---------- О программе ---------- */
@@ -329,24 +361,35 @@ function renderStage() {
   stage.querySelector('[data-focus]')?.focus();
 }
 const shown = () => { const open = opened().filter(p => p.id === page || !sessions.get(p.id).detached); return settings.tiles && open.length > 1 ? open.slice(0, 9) : [find(page)].filter(Boolean); };
-const stageKey = () => shown().map(p => p.id + sessions.get(p.id)?.phase + sessions.get(p.id)?.detached + (p.id === page)).join();
+const stageKey = () => shown().map(p => p.id + sessions.get(p.id)?.phase + sessions.get(p.id)?.vpn + sessions.get(p.id)?.detached + (p.id === page)).join();
 
 function message(p, s) {
-  const say = (...kids) => h('div', { class: 'say' }, ...kids), row = (...kids) => h('div', { class: 'row' }, ...kids);
-  const again = text => h('button', { class: 'primary', onclick: () => act(p.id, 'retry') }, text), stop = h('button', { class: 'quiet', onclick: () => close(p.id) }, 'Отключить');
-  const thin = !p.slow && h('button', { class: 'quiet', title: 'Меньше трафика и терпеливее к задержкам', onclick: () => thrifty(p) }, 'Сеть медленная');
+  const say = (...kids) => h('div', { class: 'say' }, ...kids.filter(Boolean)), row = (...kids) => h('div', { class: 'row' }, ...kids);
+  const again = (text, main = true) => h('button', { class: main ? 'primary' : '', onclick: () => act(p.id, 'retry') }, text), stop = h('button', { class: 'quiet', onclick: () => close(p.id) }, 'Отключить');
+  const thin = !p.slow && !s?.vpn && h('button', { class: 'quiet', title: 'Меньше трафика и терпеливее к задержкам', onclick: () => thrifty(p) }, 'Сеть медленная');
+  const vpn = s?.vpn && h('p', { class: 'tip' }, s.vpn === 'off' ? 'Похоже, VPN не включён: раньше этот сервер открывался через него. Как только он включится, программа подключится сама.' : 'Возможно, нужен VPN: адрес похож на внутренний, а путь к нему идёт через обычный интернет.');
   if (!s) return say(h('h2', {}, p.name), h('p', {}, label(p)), row(h('button', { class: 'primary', onclick: () => open(p.id) }, 'Подключиться')));
   if (s.detached) return say(h('h2', {}, 'Открыт в отдельном окне'), row(h('button', { class: 'primary', onclick: () => act(p.id, 'focus') }, 'Показать окно'), h('button', { class: 'quiet', onclick: () => act(p.id, 'attach') }, 'Вернуть сюда')));
-  if (s.phase === 'connecting') return say(h('div', { class: 'ring' }), h('h2', {}, s.attempt ? 'Переподключение…' : 'Подключение…'), h('p', {}, s.note || (p.slow ? `${p.host}. На медленной сети это может занять минуту.` : p.host)), row(...[thin, stop].filter(Boolean)));
-  if (s.phase === 'waiting') return say(h('div', { class: 'ring' }), h('h2', {}, s.note), h('p', { 'data-wait': p.id }, wait(s)), row(...[again('Подключиться сейчас'), thin, stop].filter(Boolean)));
+  if (s.phase === 'connecting') return say(h('div', { class: 'ring' }), h('h2', {}, s.attempt ? 'Переподключение…' : 'Подключение…'), vpn, h('p', {}, s.note || (p.slow ? `${p.host}. На медленной сети это может занять минуту.` : p.host)), row(...[vpn && hasVpn && h('button', { class: 'primary', onclick: () => call('open_vpn') }, 'Открыть MultiVPN'), thin, stop].filter(Boolean)));
+  if (s.phase === 'waiting') return say(h('div', { class: 'ring' }), h('h2', {}, s.note), vpn, h('p', { 'data-wait': p.id }, wait(s)), row(...[s.vpn && hasVpn && h('button', { class: 'primary', onclick: () => call('open_vpn') }, 'Открыть MultiVPN'), again('Подключиться сейчас', !(s.vpn && hasVpn)), thin, stop].filter(Boolean)));
   if (s.phase === 'password') {
     const form = h('form', { 'data-id': p.id, onsubmit: e => { e.preventDefault(); const f = e.target; call('password', { id: p.id, user: f.user.value.trim(), password: f.pass.value, remember: f.keep.checked }).then(reload); } },
-      h('label', {}, 'Логин', h('input', { name: 'user', value: p.login, autocomplete: 'off', spellcheck: 'false' })),
+      h('label', {}, 'Логин', h('input', { name: 'user', value: p.login, autocomplete: 'off', spellcheck: 'false' })), h('div', { class: 'names', 'data-names': p.id }, ...names(p, s)),
       h('label', {}, 'Пароль', h('input', { name: 'pass', type: 'password', autocomplete: 'off', 'data-focus': p.id === page })),
       h('label', { class: 'check' }, h('input', { name: 'keep', type: 'checkbox', checked: true }), 'Запомнить пароль'), row(h('button', { class: 'primary' }, 'Подключиться'), h('button', { type: 'button', class: 'quiet', onclick: () => close(p.id) }, 'Отмена')));
     return say(h('h2', {}, 'Вход на компьютер'), h('p', { class: s.note ? 'wrong' : '' }, s.note || p.host), form);
   }
   return say(h('h2', {}, 'Отключено'), h('p', {}, s.note), row(again('Подключиться снова'), h('button', { class: 'quiet', onclick: () => edit(p) }, 'Изменить'), h('button', { class: 'quiet', onclick: () => close(p.id) }, 'Закрыть')));
+}
+/* Логин без домена сервер мог понять не так. Предлагаем полные, но сами не перебираем: лишняя неудача приближает блокировку. */
+function names(p, s) {
+  if (!s?.names || !p.login || /[\\@]/.test(p.login)) return [];
+  const pick = (place, note) => h('button', { type: 'button', onclick: e => {
+    const f = e.target.closest('form'); f.user.value = `${place}\\${p.login}`;
+    if (p.saved) f.pass.placeholder = 'Сохранён, можно не вводить';
+    f.pass.focus();
+  } }, h('b', {}, `${place}\\${p.login}`), h('small', {}, note));
+  return [h('p', {}, 'Вход без домена не удался. Чья это учётная запись?'), s.names.domain && pick(s.names.domain, 'Домена'), s.names.server && pick(s.names.server, 'Самого сервера')].filter(Boolean);
 }
 /* Включает режим медленной сети и начинает подключение заново. */
 async function thrifty(p) {
@@ -397,15 +440,15 @@ function editGroup(g) {
   $('#ungroup').onclick = () => ask(`Удалить группу «${g.name}»?`, 'Подключения останутся в списке.' + (g.user ? ' Общий логин и пароль будут удалены, у подключений без своего логина его придётся ввести.' : ''), async () => { d.close(); await call('remove_group', { id: g.id }); reload(); });
   dialog(d); f.name.focus();
 }
-function ask(title, text, yes) {
-  const c = $('#confirm');
+function ask(title, text, yes, button = 'Удалить') {
+  const c = $('#confirm'); c.querySelector('[value=yes]').textContent = button;
   c.querySelector('h2').textContent = title; c.querySelector('.sub').textContent = text;
   c.onclose = () => { if (c.returnValue === 'yes') yes(); };
   c.returnValue = ''; dialog(c);
 }
 
 let editing;
-const blank = () => ({ id: '', host: '', port: 3389, name: '', user: '', gateway: '', hue: profiles.length % 6, clipboard: true, drives: false, printers: false, audio: 'local', verify: 'ask', admin: false, autostart: false, slow: false, group: '', multimon: false });
+const blank = () => ({ id: '', host: '', port: 3389, name: '', user: '', gateway: '', hue: profiles.length % 6, clipboard: true, drives: false, printers: false, audio: 'local', verify: 'ask', admin: false, autostart: false, slow: false, group: '', multimon: false, prompt: false });
 function edit(p) {
   editing = p ?? blank();
   const d = $('#edit'), f = d.querySelector('form');
@@ -449,6 +492,7 @@ $('#drop').onclick = () => {
   ask(`Удалить «${p.name}»?`, 'Сохранённый пароль тоже будет удалён. На удалённом компьютере ничего не изменится.', async () => { $('#edit').close(); sessions.delete(p.id); shots.delete(p.id); await call('remove_profile', { id: p.id }); reload(); });
 };
 $('#info').onclick = () => { page = ''; view = 'about'; render(); };
+$('#log').onclick = () => { page = ''; view = 'journal'; render(); };
 $('#prefs').onclick = () => { page = ''; view = 'settings'; render(); };
 async function importFiles() {
   const n = await call('import_rdp');
@@ -496,8 +540,10 @@ function hotkey(id) {
     const known = new Set(payload.map(s => s.id));
     for (const id of sessions.keys()) if (!known.has(id) && (sessions.get(id).phase !== 'connecting' || !find(id))) sessions.delete(id);
     for (const s of payload) if (find(s.id)) sessions.set(s.id, { ...s, retryAt: Date.now() + s.retryIn });
-    const next = JSON.stringify(payload.map(s => [s.id, s.phase, s.note, s.attempt, s.detached]));
+    const next = JSON.stringify(payload.map(s => [s.id, s.phase, s.note, s.attempt, s.detached, s.vpn]));
     if (next !== key) { key = next; render(); }
+    // Имена сервера приходят позже формы. Саму форму не трогаем: в ней уже могут набирать.
+    for (const e of document.querySelectorAll('[data-names]')) if (!e.firstChild) e.replaceChildren(...names(find(e.dataset.names), sessions.get(e.dataset.names)));
   });
   await listen('shot', ({ payload: [id, url] }) => {
     shots.set(id, url);
@@ -508,6 +554,9 @@ function hotkey(id) {
   await listen('active', ({ payload }) => { if (page && page !== payload && find(payload)) { page = payload; render(); } });
   await listen('update', ({ payload }) => { if (update.found?.version !== payload.version) toast(`Вышла версия ${payload.version}. Установить можно в разделе «О программе».`); update.found = payload; redraw(); });
   await listen('update-progress', ({ payload }) => { update.percent = payload; redraw(); });
+  await listen('learned', reload);
+  await listen('journal', () => { if (view === 'journal' && !page) renderJournal(); });
+  await listen('notice', ({ payload }) => toast(payload, true));
   await listen('go', ({ payload }) => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); if (find(payload)) select(payload); });
   await listen('open-group', ({ payload }) => openGroup(payload));
   await listen('close', ({ payload }) => close(payload));
@@ -516,7 +565,7 @@ function hotkey(id) {
   await listen('settings', ({ payload }) => { settings = payload; theme(); for (const e of document.querySelectorAll('[data-set]')) e.checked = settings[e.dataset.set]; });
   await listen('hotkey', ({ payload }) => hotkey(payload));
   await listen('reveal', ({ payload }) => { document.body.classList.toggle('reveal', payload && full); renderBar(); sync(); });
-  reach = await invoke('reach');
+  reach = await invoke('reach'); hasVpn = await invoke('has_vpn');
   const s = await reload();
   await invoke('ready');
   const start = profiles.filter(p => p.autostart || settings.restore && s.open.includes(p.id));

@@ -20,6 +20,8 @@ const DRAG: Duration = Duration::from_millis(250);
 const BATCH: Duration = Duration::from_millis(250);
 /// Метка «уже отлежалось» в неиспользуемом бите lParam.
 const READY: isize = 1 << 26;
+/// VK_PACKET: вместо клавиши передаётся готовый знак.
+const PACKET: usize = 0xE7;
 const MOVE_TIMER: usize = 0x4d52;
 const KEY_TIMER: usize = 0x4d53;
 
@@ -35,12 +37,46 @@ struct Hooked {
 /// Окно ввода живёт в потоке компонента, поэтому состояние общее.
 static HOOKED: LazyLock<Mutex<HashMap<isize, Hooked>>> = LazyLock::new(Default::default);
 
+unsafe fn is_input(hwnd: HWND) -> bool {
+    let mut name = [0u16; 32];
+    let n = GetClassNameW(hwnd, &mut name) as usize;
+    name[..n] == *w!("IHWindowClass").as_wide()
+}
+
+/// Набирает текст в рабочем столе. Знак компонент берёт из старшей половины lParam сообщения
+/// с кодом VK_PACKET и отправляет серверу как есть, поэтому раскладка клавиатуры не важна.
+/// Сообщения идут прямо в окно ввода: в чужую программу текст не попадёт.
+pub fn put(host: HWND, units: &[u16]) {
+    unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
+        let input = is_input(hwnd);
+        if input {
+            *(found.0 as *mut HWND) = hwnd;
+        }
+        (!input).into()
+    }
+    let mut to = HWND::default();
+    let _ = unsafe { EnumChildWindows(Some(host), Some(each), LPARAM(&raw mut to as isize)) };
+    if to.is_invalid() {
+        return;
+    }
+    for &unit in units {
+        let (key, high) = match unit {
+            0x0A => (0x0D, 0x1C),
+            0x09 => (0x09, 0x0F),
+            _ => (PACKET, unit as u32),
+        };
+        let (down, up) = (high << 16 | 1, high << 16 | 1 | if key == PACKET { 0 } else { 3 << 30 });
+        unsafe {
+            let _ = PostMessageW(Some(to), WM_KEYDOWN, WPARAM(key), LPARAM(down as i32 as isize));
+            let _ = PostMessageW(Some(to), WM_KEYUP, WPARAM(key), LPARAM(up as i32 as isize));
+        }
+    }
+}
+
 /// Ставит фильтр на окна ввода внутри `host`. Повторный вызов ничего не меняет.
 pub fn calm(host: HWND) {
     unsafe extern "system" fn each(hwnd: HWND, _: LPARAM) -> BOOL {
-        let mut name = [0u16; 32];
-        let n = GetClassNameW(hwnd, &mut name) as usize;
-        if name[..n] == *w!("IHWindowClass").as_wide() {
+        if is_input(hwnd) {
             let mut all = HOOKED.lock().unwrap();
             if let std::collections::hash_map::Entry::Vacant(slot) = all.entry(hwnd.0 as isize) {
                 // Замок держим до конца: первое сообщение может прийти раньше записи.
@@ -84,6 +120,8 @@ unsafe extern "system" fn filter(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -
             h.sent = Instant::now();
             pass = (WM_MOUSEMOVE, wp, lp);
         }
+        // Готовый текст и так идёт пачками, а знак занимает бит нашей метки.
+        WM_KEYDOWN | WM_KEYUP if wp.0 == PACKET => {}
         WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP if lp.0 & READY != 0 => pass.2 = LPARAM(lp.0 & !READY),
         WM_KEYDOWN | WM_KEYUP | WM_SYSKEYDOWN | WM_SYSKEYUP => {
             let since = h.keys_at.elapsed();

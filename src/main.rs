@@ -12,7 +12,8 @@ mod widget;
 
 use engine::{post, Layout, Msg};
 use multirdp_core::{
-    profiles::{Group, Profile, Settings, Store},
+    journal::{Entry, Journal},
+    profiles::{Backup, Group, Profile, Settings, Store},
     rdpfile, secrets,
 };
 use serde::Serialize;
@@ -146,6 +147,7 @@ fn remove_profile(app: AppHandle, db: Db, id: String) -> Res<()> {
     let mut db = db.lock().unwrap();
     db.data.profiles.retain(|p| p.id != id);
     db.data.open.retain(|x| *x != id);
+    db.data.via_vpn.retain(|x| *x != id);
     save(&db)?;
     drop(db);
     listed(&app);
@@ -214,6 +216,67 @@ async fn import_rdp(app: AppHandle, db: Db<'_>) -> Res<usize> {
     Ok(added)
 }
 
+/// Сохраняет подключения, группы и настройки в файл. Паролей в нём нет.
+#[tauri::command]
+async fn export_settings(db: Db<'_>) -> Res<bool> {
+    let text = serde_json::to_vec_pretty(&db.lock().unwrap().backup()).map_err(|e| e.to_string())?;
+    let dialog = rfd::AsyncFileDialog::new().add_filter("Копия настроек MultiRDP", &["json"]).set_file_name("MultiRDP.json");
+    let Some(file) = dialog.save_file().await else { return Ok(false) };
+    std::fs::write(file.path(), text).map_err(|e| format!("Не удалось записать файл: {e}"))?;
+    Ok(true)
+}
+
+/// Возвращает, сколько подключений добавлено. None: файл не выбран.
+#[tauri::command]
+async fn import_settings(app: AppHandle, db: Db<'_>) -> Res<Option<usize>> {
+    let dialog = rfd::AsyncFileDialog::new().add_filter("Копия настроек MultiRDP", &["json"]);
+    let Some(file) = dialog.pick_file().await else { return Ok(None) };
+    let raw = std::fs::read(file.path()).map_err(|e| format!("Не удалось прочитать файл: {e}"))?;
+    let copy: Backup = serde_json::from_slice(&raw).map_err(|_| "Это не копия настроек MultiRDP")?;
+    let mut db = db.lock().unwrap();
+    let added = db.restore(copy)?;
+    save(&db)?;
+    let settings = db.data.settings.clone();
+    drop(db);
+    post(Msg::Hotkeys(settings.hotkeys));
+    let _ = app.emit("settings", settings);
+    listed(&app);
+    Ok(Some(added))
+}
+
+#[tauri::command]
+fn journal(journal: State<Mutex<Journal>>) -> Vec<Entry> {
+    journal.lock().unwrap().entries().to_vec()
+}
+
+#[tauri::command]
+fn clear_journal(journal: State<Mutex<Journal>>) {
+    journal.lock().unwrap().clear();
+}
+
+/// Где установлена MultiVPN.
+fn vpn_path() -> Option<PathBuf> {
+    use windows::{core::w, Win32::System::Registry::*};
+    let mut buf = [0u16; 520];
+    let mut size = size_of_val(&buf) as u32;
+    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\MultiVPN");
+    unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("InstallLocation"), RRF_RT_REG_SZ, None, Some(buf.as_mut_ptr().cast()), Some(&mut size)) }.ok().ok()?;
+    let dir = String::from_utf16_lossy(buf.split(|c| *c == 0).next().unwrap_or_default());
+    Some(PathBuf::from(dir.trim_matches('"')).join("MultiVPN.exe")).filter(|p| p.is_file())
+}
+
+#[tauri::command]
+fn has_vpn() -> bool {
+    vpn_path().is_some()
+}
+
+/// Открывает окно MultiVPN. Если она уже запущена, покажет себя сама.
+#[tauri::command]
+fn open_vpn() -> Res<()> {
+    let path = vpn_path().ok_or("MultiVPN не установлена")?;
+    std::process::Command::new(path).spawn().map(drop).map_err(|e| format!("MultiVPN не запустилась: {e}"))
+}
+
 #[tauri::command]
 fn open(db: Db, id: String) -> Res<()> {
     let mut db = db.lock().unwrap();
@@ -239,6 +302,12 @@ fn close(db: Db, id: String) -> Res<()> {
 fn password(db: Db, id: String, user: String, password: String, remember: bool) -> Res<()> {
     let mut db = db.lock().unwrap();
     let mut profile = db.profile(&id).cloned().ok_or("Подключение не найдено")?;
+    // Выбрали другой логин, а пароль оставили прежний. С тем же логином его уже отвергли.
+    let password = match password.as_str() {
+        "" if db.resolved(&profile).user != user => secrets::load(&vault(&db, &profile)).ok_or("Введите пароль")?,
+        "" => return Err("Введите пароль".into()),
+        _ => password,
+    };
     let grab_keys = db.data.settings.grab_keys;
     // Тот же логин, что у группы: пароль меняем ей, а не заводим подключению отдельный.
     if db.resolved(&profile).user != user {
@@ -266,6 +335,7 @@ fn act(id: String, what: String) {
         "attach" => Msg::Attach(id),
         "span" => Msg::Span(id),
         "cad" => Msg::CtrlAltDel(id),
+        "paste" => Msg::Paste(id),
         _ => return,
     });
 }
@@ -314,8 +384,10 @@ fn main() {
             };
             let store = Store::load(dir.join("data.json"));
             let window = app.get_webview_window("main").ok_or("нет главного окна")?;
-            engine::start(app.handle().clone(), window.hwnd()?, store.data.settings.hotkeys)?;
+            app.manage(Mutex::new(Journal::load(dir.join("journal.jsonl"))));
+            let hotkeys = store.data.settings.hotkeys;
             app.manage(Mutex::new(store));
+            engine::start(app.handle().clone(), window.hwnd()?, hotkeys)?;
             let handle = app.handle().clone();
             std::thread::spawn(move || updates::run(handle));
             tray::build(app.handle())?;
@@ -346,6 +418,7 @@ fn main() {
             snapshot, save_profile, remove_profile, reorder, save_settings, import_rdp, open, close, password, act,
             layout, fullscreen, ready, open_link, updates::check_update, updates::install_update,
             hint::hint_list, hint::hint_password, hint::hint_copy, hint::hint_size, hint::hint_close,
+            export_settings, import_settings, journal, clear_journal, has_vpn, open_vpn,
             save_group, remove_group, bar::bar, autostart, set_autostart, go, hide, engine::shots, widget::reach, widget::widget_size
         ])
         .run(tauri::generate_context!())

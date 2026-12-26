@@ -1,7 +1,7 @@
 //! Сеансы: их окна, состояние и переподключение. Всё, кроме `post`, работает в главном потоке.
 use crate::control::{Control, Event, Options};
 use crate::{bar, hint, input, tray};
-use multirdp_core::{domain, policy, policy::Verdict, profiles::{Profile, Store}};
+use multirdp_core::{domain, journal::Journal, policy, policy::Verdict, profiles::{Data, Profile, Store}, route::{self, Way}};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -69,14 +69,19 @@ pub enum Msg {
     Toggle(String),
     Minimize(String),
     CtrlAltDel(String),
+    /// Набрать текст из буфера обмена нажатиями клавиш.
+    Paste(String),
     Layout(Layout),
     Full(bool),
     Hotkeys(bool),
     Rdp(String, u32, Event),
-    Probe(String, u32, bool),
+    /// None: порт отвечает. Иначе какой дорогой туда шли.
+    Probe(String, u32, Option<Way>),
     Dead(String, u32),
-    /// Домен, который назвал сервер.
-    Domain(String, u32, Option<String>),
+    /// Как сервер называет себя и свой домен.
+    Names(String, u32, Option<domain::Names>),
+    /// Рабочий стол открылся через VPN.
+    ViaVpn(String),
     NetChanged,
     /// Разослать состояние ещё раз: открылось новое окно.
     Refresh,
@@ -155,8 +160,10 @@ struct Session {
     prompt: Cell<bool>,
     /// Ждёт, пока закроется окно Windows с паролем для другого сервера.
     queued: Cell<bool>,
-    /// Домен сервера, с которым пробуем логин без домена.
-    domain: RefCell<Option<String>>,
+    /// Имена сервера и домена: подсказываем их, когда логин без домена не принят.
+    names: RefCell<Option<domain::Names>>,
+    /// Не включён ли VPN: "", "maybe" или "off".
+    vpn: Cell<&'static str>,
     /// Когда окно Windows с паролем видели в последний раз.
     dialog_at: Cell<Instant>,
     park: HWND,
@@ -191,6 +198,16 @@ pub struct Status {
     quality: u32,
     pub detached: bool,
     multi: bool,
+    names: Option<domain::Names>,
+    vpn: &'static str,
+}
+
+/// Текст, который ещё набирается в рабочем столе.
+struct Typing {
+    id: String,
+    left: VecDeque<u16>,
+    started: bool,
+    since: Instant,
 }
 
 struct Engine {
@@ -218,6 +235,7 @@ struct Engine {
     /// Где сейчас панель у верхнего края и до какого времени показывать её без наведения.
     bar: Cell<Option<RECT>>,
     bar_until: Cell<Option<Instant>>,
+    typing: RefCell<Option<Typing>>,
 }
 
 thread_local!(static ENGINE: RefCell<Option<Rc<Engine>>> = const { RefCell::new(None) });
@@ -287,6 +305,7 @@ pub fn start(app: AppHandle, main: HWND, hotkeys: bool) -> Result<()> {
             busy: Cell::new(false),
             bar: Cell::new(None),
             bar_until: Cell::new(None),
+            typing: RefCell::new(None),
         };
         ENGINE.with(|e| *e.borrow_mut() = Some(Rc::new(engine)));
         SetTimer(Some(pump), 1, 100, None);
@@ -410,6 +429,7 @@ impl Session {
         Ok(Session {
             id: profile.id.clone(),
             host,
+            prompt: Cell::new(profile.prompt),
             profile: RefCell::new(profile),
             password: RefCell::new(password),
             grab_keys: Cell::new(grab_keys),
@@ -420,9 +440,9 @@ impl Session {
             attempt: Cell::new(0),
             was_up: Cell::new(false),
             asked: Cell::new(false),
-            prompt: Cell::new(false),
             queued: Cell::new(false),
-            domain: RefCell::new(None),
+            names: RefCell::new(None),
+            vpn: Cell::new(""),
             dialog_at: Cell::new(Instant::now()),
             park: e.park,
             multi: Cell::new(false),
@@ -448,6 +468,33 @@ impl Session {
         matches!(self.phase(), Phase::Connected { .. })
     }
 
+    /// Пишет в журнал начало и конец работы и неудачные попытки.
+    fn log(&self, e: &Engine, next: &Phase, note: &str) {
+        let (was, up) = (self.connected(), matches!(next, Phase::Connected { .. }));
+        let failed = matches!(next, Phase::Waiting { .. } | Phase::Stopped | Phase::Password) && !note.is_empty();
+        let journal = e.app.state::<Mutex<Journal>>();
+        let mut journal = journal.lock().unwrap();
+        let name = self.profile.borrow().name.clone();
+        match (was, up) {
+            (false, true) => journal.up(&self.id, &name),
+            (true, false) => journal.down(&self.id, if note.is_empty() { "Подключение начато заново" } else { note }),
+            (false, false) if failed => journal.failed(&self.id, &name, note),
+            _ => return,
+        }
+        drop(journal);
+        let _ = e.app.emit("journal", ());
+    }
+
+    /// Запоминает то, что программа узнала о сервере сама.
+    fn learn(&self, e: &Engine, change: impl FnOnce(&mut Data)) {
+        let db = e.app.state::<Mutex<Store>>();
+        let mut db = db.lock().unwrap();
+        change(&mut db.data);
+        let _ = db.save();
+        drop(db);
+        let _ = e.app.emit("learned", ());
+    }
+
     fn headline(&self) -> String {
         let note = self.note.borrow();
         match self.phase() {
@@ -460,6 +507,7 @@ impl Session {
     }
 
     fn set(&self, e: &Engine, phase: Phase, note: &str) {
+        self.log(e, &phase, note);
         *self.phase.borrow_mut() = phase;
         *self.note.borrow_mut() = note.into();
         e.dirty.set(true);
@@ -520,7 +568,10 @@ impl Session {
         let (id, gen, target) = (self.id.clone(), self.gen.get(), self.profile.borrow().probe_target());
         let wait = self.patience();
         self.set(e, Phase::Probing, "");
-        std::thread::spawn(move || post(Msg::Probe(id, gen, reachable(&target, wait))));
+        std::thread::spawn(move || {
+            let lost = (!reachable(&target, wait)).then(|| route::way(&target.0, target.1));
+            post(Msg::Probe(id, gen, lost));
+        });
     }
 
     /// Ждёт пароля. Когда окно закрыто, даём пару секунд: Windows может открыть его ещё раз.
@@ -535,6 +586,7 @@ impl Session {
             return self.set(e, Phase::Probing, "Ждёт, пока закроется окно Windows с паролем для другого сервера");
         }
         self.queued.set(false);
+        self.vpn.set("");
         self.dialog_at.set(Instant::now());
         // После отмены в окне Windows не показываем его по кругу.
         self.asked.set(self.prompt.get());
@@ -550,10 +602,7 @@ impl Session {
             .and_then(|c| {
                 let c = Rc::new(c);
                 *self.control.borrow_mut() = Some(c.clone());
-                let (mut profile, password) = (self.profile.borrow().clone(), self.password.borrow().clone());
-                if let Some(user) = self.full_user() {
-                    profile.user = user;
-                }
+                let (profile, password) = (self.profile.borrow().clone(), self.password.borrow().clone());
                 if self.prompt.get() {
                     tray::show_if_hidden(&e.app);
                 }
@@ -582,27 +631,6 @@ impl Session {
         }
     }
 
-    /// Логин вместе с доменом сервера, если его пришлось узнавать.
-    fn full_user(&self) -> Option<String> {
-        self.domain.borrow().as_ref().map(|d| format!("{d}\\{}", self.profile.borrow().user))
-    }
-
-    /// Вход с доменом сервера удался: запоминаем полный логин, чтобы дальше входить сразу.
-    fn keep_domain(&self, e: &Engine) {
-        let Some(full) = self.full_user() else { return };
-        let short = self.profile.borrow().user.clone();
-        let db = e.app.state::<Mutex<Store>>();
-        let mut db = db.lock().unwrap();
-        // Общий логин группы не трогаем: у других её серверов домен может быть свой.
-        let Some(p) = db.data.profiles.iter_mut().find(|p| p.id == self.id && p.user == short) else { return };
-        p.user = full.clone();
-        let _ = db.save();
-        drop(db);
-        self.profile.borrow_mut().user = full;
-        *self.domain.borrow_mut() = None;
-        let _ = e.app.emit("profiles", ());
-    }
-
     fn retry_later(&self, e: &Engine, note: &str) {
         self.drop_control();
         let wait = policy::delay(self.attempt.get());
@@ -615,7 +643,13 @@ impl Session {
             Event::Connected => {
                 hint::hide(&e.app, &self.id);
                 self.was_up.set(true);
-                self.keep_domain(e);
+                self.vpn.set("");
+                let (id, target) = (self.id.clone(), self.profile.borrow().probe_target());
+                std::thread::spawn(move || {
+                    if route::way(&target.0, target.1) == Way::Vpn {
+                        post(Msg::ViaVpn(id));
+                    }
+                });
                 self.set(e, Phase::Connected { since: Instant::now() }, "");
                 self.guard_at.set(Instant::now() + Duration::from_secs(30));
                 if *e.active.borrow() == self.id && e.front.get() {
@@ -655,16 +689,20 @@ impl Session {
                     }
                     Verdict::Password => {
                         self.drop_control();
-                        if self.profile.borrow().bare_login() && self.domain.borrow().is_none() {
-                            // Windows дополнила логин по-своему. Пробуем ещё раз с доменом сервера.
-                            self.set(e, Phase::Probing, "");
+                        self.set(e, Phase::Password, "Сервер не принял логин или пароль");
+                        // Второй попытки сами не делаем: она приблизила бы блокировку записи.
+                        // Только спрашиваем у сервера имена, чтобы предложить полный логин.
+                        if self.profile.borrow().bare_login() {
                             let (id, gen, target) = (self.id.clone(), self.gen.get(), self.profile.borrow().probe_target());
-                            std::thread::spawn(move || post(Msg::Domain(id, gen, domain::ask(&target.0, target.1))));
-                            return;
+                            std::thread::spawn(move || post(Msg::Names(id, gen, domain::ask(&target.0, target.1))));
                         }
-                        self.refused(e);
                     }
-                    Verdict::Prompt if !self.prompt.replace(true) => self.probe(e),
+                    Verdict::Prompt if !self.prompt.replace(true) => {
+                        // Дальше открываем окно Windows сразу, без заведомо напрасной попытки.
+                        self.profile.borrow_mut().prompt = true;
+                        self.learn(e, |d| d.profiles.iter_mut().filter(|p| p.id == self.id).for_each(|p| p.prompt = true));
+                        self.probe(e)
+                    }
                     Verdict::Prompt => {
                         self.drop_control();
                         self.set(e, Phase::Stopped, "Сервер требует вводить пароль при каждом входе");
@@ -681,14 +719,6 @@ impl Session {
                 }
             }
         }
-    }
-
-    fn refused(&self, e: &Engine) {
-        let note = match self.full_user() {
-            Some(user) => format!("Сервер не принял логин или пароль. Последняя попытка была с логином {user}"),
-            None => "Сервер не принял логин или пароль".into(),
-        };
-        self.set(e, Phase::Password, &note);
     }
 
     fn focus(&self) {
@@ -850,6 +880,8 @@ impl Session {
             quality,
             detached: self.window.get().is_some(),
             multi: self.multi.get(),
+            names: self.names.borrow().clone(),
+            vpn: self.vpn.get(),
         }
     }
 }
@@ -897,8 +929,8 @@ impl Engine {
             Msg::Open { profile, password, grab_keys } => {
                 let s = match self.find(&profile.id) {
                     Some(s) => {
-                        if s.profile.borrow().user != profile.user || s.profile.borrow().host != profile.host {
-                            *s.domain.borrow_mut() = None;
+                        if s.profile.borrow().host != profile.host {
+                            *s.names.borrow_mut() = None;
                         }
                         *s.profile.borrow_mut() = profile;
                         if let Some(p) = password.clone() {
@@ -908,6 +940,7 @@ impl Engine {
                         if !matches!(s.phase(), Phase::Stopped | Phase::Password) {
                             return s.focus();
                         }
+                        s.prompt.set(s.profile.borrow().prompt);
                         s
                     }
                     None => match Session::new(self, profile, password.clone().unwrap_or_default(), grab_keys) {
@@ -940,6 +973,7 @@ impl Engine {
                 if let Some(s) = self.find(&id) {
                     s.attach(self);
                     s.drop_control();
+                    s.set(self, Phase::Stopped, if s.connected() { "Вы отключились" } else { "" });
                     hint::hide(&self.app, &id);
                     self.sessions.borrow_mut().retain(|x| x.id != id);
                     SHOTS.lock().unwrap().get_or_insert_default().remove(&id);
@@ -990,17 +1024,31 @@ impl Engine {
                     let _ = c.send_ctrl_alt_del();
                 }
             }
+            Msg::Paste(id) => {
+                let Some(s) = self.find(&id).filter(|s| s.connected()) else { return };
+                let text = hint::clipboard().unwrap_or_default().replace("\r\n", "\n");
+                let left: VecDeque<u16> = text.encode_utf16().collect();
+                if left.is_empty() || left.len() > 10_000 {
+                    let _ = self.app.emit("notice", if left.is_empty() { "В буфере обмена нет текста" } else { "Текст длиннее 10 000 знаков, нажатиями его не вставить" });
+                    return;
+                }
+                s.focus();
+                *self.typing.borrow_mut() = Some(Typing { id, left, started: false, since: Instant::now() });
+            }
             Msg::Layout(l) => {
                 self.area.set(l.area);
                 self.cover.set(l.cover);
                 *self.cells.borrow_mut() = l.cells;
-                for s in self.all().iter().filter(|s| s.window.get().is_none()) {
-                    match self.cell(&s.id) {
-                        Some(rect) => s.place(self, rect),
-                        None => {
-                            s.rect.set(None);
-                            s.show(self);
-                        }
+                let all = self.all();
+                let docked = || all.iter().filter(|s| s.window.get().is_none());
+                // Сначала прячем лишние: снимок берётся с экрана, и новый стол на этом месте попал бы в него.
+                for s in docked().filter(|s| self.cell(&s.id).is_none()) {
+                    s.rect.set(None);
+                    s.show(self);
+                }
+                for s in docked() {
+                    if let Some(rect) = self.cell(&s.id) {
+                        s.place(self, rect);
                     }
                 }
             }
@@ -1014,13 +1062,18 @@ impl Engine {
                     s.event(self, ev);
                 }
             }
-            Msg::Probe(id, gen, ok) => {
+            Msg::Probe(id, gen, lost) => {
                 if let Some(s) = self.find(&id).filter(|s| s.gen.get() == gen) {
-                    if ok {
-                        s.connect(self);
-                    } else {
-                        s.retry_later(self, "Сервер не отвечает");
-                    }
+                    let Some(way) = lost else { return s.connect(self) };
+                    let known = self.app.state::<Mutex<Store>>().lock().unwrap().data.via_vpn.contains(&id);
+                    s.vpn.set(match way {
+                        Way::Vpn | Way::Near => "",
+                        _ if known => "off",
+                        Way::Lost => "maybe",
+                        Way::NoName if !s.profile.borrow().host.contains('.') => "maybe",
+                        _ => "",
+                    });
+                    s.retry_later(self, if way == Way::NoName { "Имя сервера не найдено" } else { "Сервер не отвечает" });
                 }
             }
             Msg::Dead(id, gen) => {
@@ -1028,15 +1081,16 @@ impl Engine {
                     s.retry_later(self, "Связь прервалась");
                 }
             }
-            Msg::Domain(id, gen, found) => {
+            Msg::Names(id, gen, found) => {
                 if let Some(s) = self.find(&id).filter(|s| s.gen.get() == gen) {
-                    let known = found.is_some();
-                    *s.domain.borrow_mut() = found;
-                    if known {
-                        s.connect(self);
-                    } else {
-                        s.refused(self);
-                    }
+                    *s.names.borrow_mut() = found;
+                    self.dirty.set(true);
+                }
+            }
+            Msg::ViaVpn(id) => {
+                let known = self.app.state::<Mutex<Store>>().lock().unwrap().data.via_vpn.contains(&id);
+                if let Some(s) = self.find(&id).filter(|_| !known) {
+                    s.learn(self, |d| d.via_vpn.push(id));
                 }
             }
             Msg::NetChanged => {
@@ -1059,6 +1113,7 @@ impl Engine {
                 for s in self.all() {
                     s.drop_control();
                 }
+                self.app.state::<Mutex<Journal>>().lock().unwrap().close();
                 hint::forget_copied();
                 let left = LEFT.take();
                 if !left.is_empty() {
@@ -1111,17 +1166,47 @@ impl Engine {
                         s.resize_at.set(None);
                         s.fit();
                     }
-                    if (s.shown.get() || LIVE.load(Ordering::Relaxed)) && now - s.shot_at.get() > Duration::from_secs(15) {
+                    if s.shown.get() && now - s.shot_at.get() > Duration::from_secs(15) {
                         s.shoot(self);
                     }
                 }
                 _ => {}
             }
         }
+        self.type_on();
         self.track_focus();
         self.track_bar();
         if self.full.get() {
             self.track_edge();
+        }
+    }
+
+    /// Набирает следующий кусок текста. Останавливаемся, как только пользователь ушёл из
+    /// рабочего стола: так длинную вставку можно прервать.
+    fn type_on(&self) {
+        let mut typing = self.typing.borrow_mut();
+        let Some(t) = typing.as_mut() else { return };
+        let held = [VK_CONTROL, VK_MENU, VK_SHIFT, VK_LWIN, VK_RWIN].iter().any(|k| unsafe { GetAsyncKeyState(k.0 as i32) } < 0);
+        let ready = self.find(&t.id).is_some_and(|s| {
+            s.connected() && s.has_focus() && unsafe { GetForegroundWindow() == GetAncestor(s.host, GA_ROOT) }
+        });
+        if !ready || held {
+            // Сразу после нажатия кнопки фокус ещё в пути, а клавиши сочетания не отпущены.
+            if !ready && t.started || t.since.elapsed() > Duration::from_secs(5) {
+                let _ = self.app.emit("notice", "Вставка остановлена: рабочий стол перестал быть активным");
+                *typing = None;
+            }
+            return;
+        }
+        t.started = true;
+        t.since = Instant::now();
+        let some = t.left.len().min(20);
+        let units: Vec<u16> = t.left.drain(..some).collect();
+        if let Some(s) = self.find(&t.id) {
+            input::put(s.host, &units);
+        }
+        if t.left.is_empty() {
+            *typing = None;
         }
     }
 
@@ -1223,7 +1308,7 @@ impl Engine {
     fn register(&self, on: bool) {
         let mods = MOD_CONTROL | MOD_ALT;
         let digits = (1..=9).map(|n| (n, 0x30 + n as u32));
-        let keys = digits.chain([(20, VK_LEFT.0 as u32), (21, VK_RIGHT.0 as u32), (22, VK_RETURN.0 as u32), (23, VK_HOME.0 as u32)]);
+        let keys = digits.chain([(20, VK_LEFT.0 as u32), (21, VK_RIGHT.0 as u32), (22, VK_RETURN.0 as u32), (23, VK_HOME.0 as u32), (24, VK_INSERT.0 as u32)]);
         for (id, key) in keys {
             unsafe {
                 let _ = if on { RegisterHotKey(Some(self.pump), id, mods | MOD_NOREPEAT, key) } else { UnregisterHotKey(Some(self.pump), id) };
@@ -1234,6 +1319,13 @@ impl Engine {
 
     fn hotkey(&self, id: i32) {
         let top = unsafe { GetForegroundWindow() };
+        if id == 24 {
+            let own = self.all().into_iter().find(|s| s.window.get() == Some(top));
+            if let Some(s) = own.or_else(|| self.find(&self.active.borrow()).filter(|s| s.shown.get() && s.window.get().is_none())) {
+                post(Msg::Paste(s.id.clone()));
+            }
+            return;
+        }
         if id == 22 {
             if let Some(s) = self.all().iter().find(|s| s.window.get() == Some(top)) {
                 return s.toggle_full(self);
@@ -1281,7 +1373,14 @@ fn monitor(window: HWND) -> RECT {
     info.rcMonitor
 }
 
+/// Снимок стола в PNG. PrintWindow гасит сам стол на экране, иногда надолго, поэтому сначала
+/// берём картинку из окна. Через DirectX она так не читается, тогда остаётся только PrintWindow.
 fn capture(window: HWND, w: i32, h: i32) -> Option<Vec<u8>> {
+    grab(window, w, h, false).or_else(|| grab(window, w, h, true))
+}
+
+/// None, если картинки нет или она вся одного цвета.
+fn grab(window: HWND, w: i32, h: i32, print: bool) -> Option<Vec<u8>> {
     if w < 16 || h < 16 {
         return None;
     }
@@ -1293,8 +1392,17 @@ fn capture(window: HWND, w: i32, h: i32) -> Option<Vec<u8>> {
         let (full, small) = (CreateCompatibleDC(Some(screen)), CreateCompatibleDC(Some(screen)));
         let (big_bmp, small_bmp) = (CreateCompatibleBitmap(screen, w, h), CreateCompatibleBitmap(screen, tw, th));
         let (old1, old2) = (SelectObject(full, big_bmp.into()), SelectObject(small, small_bmp.into()));
-        // 2 = PW_RENDERFULLCONTENT: без него содержимое DirectX выходит чёрным.
-        let ok = PrintWindow(window, full, PRINT_WINDOW_FLAGS(2)).as_bool();
+        let ok = if print {
+            // 2 = PW_RENDERFULLCONTENT: без него содержимое DirectX выходит чёрным.
+            let ok = PrintWindow(window, full, PRINT_WINDOW_FLAGS(2)).as_bool();
+            let _ = RedrawWindow(Some(window), None, None, RDW_INVALIDATE | RDW_ALLCHILDREN | RDW_UPDATENOW);
+            ok
+        } else {
+            let dc = GetDC(Some(window));
+            let ok = BitBlt(full, 0, 0, w, h, Some(dc), 0, 0, SRCCOPY).is_ok();
+            ReleaseDC(Some(window), dc);
+            ok
+        };
         SetStretchBltMode(small, HALFTONE);
         let _ = StretchBlt(small, 0, 0, tw, th, Some(full), 0, 0, w, h, SRCCOPY);
         SelectObject(small, old2);
@@ -1319,7 +1427,7 @@ fn capture(window: HWND, w: i32, h: i32) -> Option<Vec<u8>> {
         }
     }
     let rgb: Vec<u8> = pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
-    if rgb.iter().all(|&c| c == 0) {
+    if rgb.as_chunks::<3>().0.windows(2).all(|p| p[0] == p[1]) {
         return None;
     }
     let mut out = Vec::new();

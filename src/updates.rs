@@ -1,5 +1,5 @@
 //! Обновление с GitHub. Плагин проверяет подпись установщика ключом из tauri.conf.json.
-use multirdp_core::profiles::Store;
+use multirdp_core::{journal::Journal, profiles::Store};
 use serde::Serialize;
 use std::{sync::Mutex, time::{Duration, Instant}};
 use tauri::{async_runtime::block_on, AppHandle, Emitter, Manager};
@@ -39,6 +39,8 @@ pub async fn install_update(app: AppHandle) -> Result<(), String> {
         )
         .await
         .map_err(|e| format!("Не удалось скачать обновление: {e}"))?;
+    // Установка сразу завершает программу.
+    app.state::<Mutex<Journal>>().lock().unwrap().close();
     update.install(installer).map_err(|e| format!("Не удалось установить обновление: {e}"))
 }
 

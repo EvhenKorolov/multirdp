@@ -27,6 +27,8 @@ pub struct Profile {
     pub group: String,
     /// Во весь экран занимает все мониторы.
     pub multimon: bool,
+    /// Сервер не берёт сохранённый пароль: сразу открываем окно Windows.
+    pub prompt: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -60,6 +62,7 @@ impl Default for Profile {
             slow: false,
             group: String::new(),
             multimon: false,
+            prompt: false,
         }
     }
 }
@@ -180,6 +183,21 @@ pub struct Data {
     /// Что было открыто при выходе.
     pub open: Vec<String>,
     pub widget_at: Option<(i32, i32)>,
+    /// Подключения, которые уже открывались через VPN.
+    pub via_vpn: Vec<String>,
+}
+
+/// Копия настроек для переноса на другой компьютер. Паролей в ней нет.
+#[derive(Serialize, Deserialize)]
+pub struct Backup {
+    /// Версия формата, по ней же узнаём свой файл.
+    pub multirdp_backup: u32,
+    #[serde(default)]
+    pub profiles: Vec<Profile>,
+    #[serde(default)]
+    pub groups: Vec<Group>,
+    #[serde(default)]
+    pub settings: Settings,
 }
 
 pub struct Store {
@@ -280,6 +298,42 @@ impl Store {
         id
     }
 
+    pub fn backup(&self) -> Backup {
+        let Data { profiles, groups, settings, .. } = self.data.clone();
+        Backup { multirdp_backup: 1, profiles, groups, settings }
+    }
+
+    /// Добавляет из копии то, чего здесь нет, и берёт её настройки. Возвращает, сколько добавлено.
+    pub fn restore(&mut self, copy: Backup) -> Result<usize, String> {
+        if copy.multirdp_backup != 1 {
+            return Err("Эта копия сделана более новой версией программы".into());
+        }
+        // Id из файла не берём: по ним в диспетчере Windows лежат пароли.
+        let mut ids = std::collections::HashMap::new();
+        for g in copy.groups {
+            let same = self.data.groups.iter().find(|x| x.name.to_lowercase() == g.name.trim().to_lowercase()).map(|x| x.id.clone());
+            let old = g.id.clone();
+            let id = match same {
+                Some(id) => id,
+                None => self.put_group(Group { id: String::new(), ..g })?,
+            };
+            ids.insert(old, id);
+        }
+        let mut added = 0;
+        for p in copy.profiles {
+            let Ok(p) = p.tidy() else { continue };
+            let group = ids.get(&p.group).cloned().unwrap_or_default();
+            let same = |x: &Profile| (&x.name, &x.host, x.port, &x.user) == (&p.name, &p.host, p.port, &p.user);
+            if self.data.profiles.iter().any(same) {
+                continue;
+            }
+            self.put(Profile { id: String::new(), group, ..p });
+            added += 1;
+        }
+        self.data.settings = copy.settings;
+        Ok(added)
+    }
+
     pub fn reorder(&mut self, ids: &[String]) {
         let place = |p: &Profile| ids.iter().position(|id| *id == p.id).unwrap_or(usize::MAX);
         self.data.profiles.sort_by_key(place);
@@ -351,6 +405,29 @@ mod tests {
         assert_eq!((user(&s, &a).as_str(), user(&s, &b).as_str(), user(&s, &c).as_str()), (r"CORP\ivan", "own", ""));
         s.remove_group(&g);
         assert_eq!((user(&s, &a).as_str(), s.data.profiles.len()), ("", 3));
+    }
+
+    #[test]
+    fn backup_moves_everything_once() {
+        let mut a = Store { path: PathBuf::new(), data: Data::default() };
+        let g = a.put_group(Group { name: "Цех".into(), user: "ivan".into(), ..Default::default() }).unwrap();
+        a.put(Profile { group: g.clone(), prompt: true, name: "A".into(), ..at("a") });
+        a.put(Profile { name: "B".into(), ..at("b") });
+        a.data.settings.theme = "dark".into();
+        let raw = serde_json::to_string(&a.backup()).unwrap();
+        let read = || serde_json::from_str::<Backup>(&raw).unwrap();
+
+        let mut b = Store { path: PathBuf::new(), data: Data::default() };
+        b.put(Profile { name: "B".into(), ..at("b") });
+        assert_eq!(b.restore(read()), Ok(1));
+        assert_eq!(b.restore(read()), Ok(0));
+        assert_eq!((b.data.profiles.len(), b.data.groups.len(), b.data.settings.theme.as_str()), (2, 1, "dark"));
+        let p = b.data.profiles.iter().find(|p| p.name == "A").unwrap();
+        assert!(p.prompt && p.group == b.data.groups[0].id);
+        assert_eq!(b.resolved(p).user, "ivan");
+        // Чужой json копией не считаем.
+        assert!(serde_json::from_str::<Backup>(r#"{"profiles":[]}"#).is_err());
+        assert!(b.restore(Backup { multirdp_backup: 2, ..read() }).is_err());
     }
 
     #[test]

@@ -18,6 +18,7 @@
     <button id="add" title="Добавить подключение"><svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14"/></svg><span>Добавить подключение</span></button>
     <button id="off" title="Отключить все"><svg viewBox="0 0 24 24"><path d="M12 4v8M6.600 7.500a8 8 0 1 0 10.800 0"/></svg><span>Отключить все</span></button>
     <button id="prefs" title="Настройки"><svg viewBox="0 0 24 24"><path d="M4 7h9M19 7h1M4 17h1M11 17h9"/><circle cx="16" cy="7" r="2.600"/><circle cx="8" cy="17" r="2.600"/></svg><span>Настройки</span></button>
+    <button id="log" title="Журнал"><svg viewBox="0 0 24 24"><path d="M5 5h14v14H5zM8.500 9.500h7M8.500 12.500h7M8.500 15.500h4"/></svg><span>Журнал</span></button>
     <button id="info" title="О программе"><svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="8.500"/><path d="M12 11v5M12 8h.01"/></svg><span>О программе</span></button>
     <button id="fold" title="Свернуть панель"><svg viewBox="0 0 24 24"><path d="M14 7l-5 5 5 5"/></svg><span>Свернуть</span></button>
   </div>
@@ -64,6 +65,8 @@
       <label class="check"><input name="drives" type="checkbox"> Показать мои диски на удалённом компьютере</label>
       <label class="check"><input name="printers" type="checkbox"> Подключить мои принтеры</label>
       <label class="check"><input name="autostart" type="checkbox"> Подключаться при запуске программы</label>
+      <label class="check"><input name="prompt" type="checkbox"> Вводить пароль в окне Windows</label>
+      <p class="hint">Включается сама, если сервер не принимает сохранённый пароль.</p>
       <label class="check"><input name="admin" type="checkbox"> Административный сеанс (mstsc /admin)</label>
       <div class="cols two">
         <label>Звук<select name="audio"><option value="local">На этом компьютере</option><option value="remote">На удалённом</option><option value="off">Выключен</option></select></label>
@@ -88,7 +91,7 @@
   </form>
 </dialog>
 <dialog id="confirm">
-  <form method="dialog"><h2></h2><p class="sub"></p><menu><button class="quiet" value="no">Отмена</button><button class="danger" value="yes">Удалить</button></menu></form>
+  <form method="dialog"><h2></h2><p class="sub"></p><menu><button class="quiet" value="no">Отмена</button><button class="danger" value="yes"></button></menu></form>
 </dialog>
 </body>
 </html>
