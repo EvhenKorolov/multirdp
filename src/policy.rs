@@ -37,6 +37,8 @@ pub fn verdict(code: i32, ext: i32, was_up: bool) -> Verdict {
         2 => Verdict::Ended("Сеанс отключён на удалённом компьютере"),
         2055 | 2567 => Verdict::Password,
         8455 => Verdict::Prompt,
+        // Пользователь закрыл окно Windows с паролем.
+        7943 => Verdict::Ended("Вход отменён: окно Windows с паролем закрыто"),
         // Учётная запись отключена, ограничена, просрочена или заблокирована; нужен NLA.
         // Повторы здесь опасны: домен блокирует запись после нескольких неудач.
         2311 | 2823 | 2825 | 3079 | 3335 | 3591 | 3847 | 7175 | 8711 => Verdict::Failed,
@@ -80,6 +82,7 @@ mod tests {
             assert!(matches!(verdict(2308, ext, true), Verdict::Ended(_)), "{ext}");
         }
         assert!(matches!(verdict(1, 0, true), Verdict::Ended(_)));
+        assert!(matches!(verdict(7943, 0, false), Verdict::Ended(_)));
         assert!(matches!(verdict(2, 0, true), Verdict::Ended(_)));
     }
 

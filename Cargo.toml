@@ -1,6 +1,6 @@
 [package]
 name = "multirdp"
-version = "0.2.2"
+version = "0.3.0"
 license = "MIT"
 edition = "2021"
 description = "Несколько удалённых рабочих столов в одном окне"
@@ -29,6 +29,9 @@ base64 = "0.22"
 native-tls = "0.2"
 windows-core = "0.62"
 windows = { version = "0.62", features = [
+  "Data_Xml_Dom",
+  "Foundation",
+  "UI_Notifications",
   "Win32_Foundation",
   "Win32_Graphics_Dwm",
   "Win32_Graphics_Gdi",

@@ -31,6 +31,9 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
             id => {
                 if let Some(id) = id.strip_prefix("go:") {
                     go(app, id);
+                } else if let Some(id) = id.strip_prefix("set:") {
+                    show(app);
+                    let _ = app.emit("open-set", id);
                 } else if let Some(id) = id.strip_prefix("all:") {
                     show(app);
                     let _ = app.emit("open-group", id);
@@ -48,10 +51,10 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
 
 fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
     let status = engine::statuses();
-    let (profiles, groups, widget) = {
+    let (profiles, groups, sets, widget) = {
         let db = app.state::<Mutex<Store>>();
         let db = db.lock().unwrap();
-        (db.data.profiles.clone(), db.data.groups.clone(), db.data.settings.widget)
+        (db.data.profiles.clone(), db.data.groups.clone(), db.data.sets.clone(), db.data.settings.widget)
     };
     let item = |id: &str, text: &str, on: bool| MenuItem::with_id(app, id, text, on, None::<&str>);
     let line = || PredefinedMenuItem::separator(app);
@@ -66,6 +69,14 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         // Одиночный & Windows приняла бы за подчёркивание буквы.
         item(&format!("go:{}", p.id), &format!("{}{state}", p.name.replace('&', "&&")), true)
     };
+    if !sets.is_empty() {
+        let sub = Submenu::with_id(app, "sets", "Открыть набор", true)?;
+        for s in sets.iter().take(25) {
+            sub.append(&item(&format!("set:{}", s.id), &s.name.replace('&', "&&"), true)?)?;
+        }
+        menu.append(&sub)?;
+        menu.append(&line()?)?;
+    }
     // Длинное меню не поместится на экран, остальное есть в окне.
     for p in profiles.iter().filter(|p| !groups.iter().any(|g| g.id == p.group)).take(25) {
         menu.append(&entry(p)?)?;

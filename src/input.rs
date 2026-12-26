@@ -43,10 +43,8 @@ unsafe fn is_input(hwnd: HWND) -> bool {
     name[..n] == *w!("IHWindowClass").as_wide()
 }
 
-/// Набирает текст в рабочем столе. Знак компонент берёт из старшей половины lParam сообщения
-/// с кодом VK_PACKET и отправляет серверу как есть, поэтому раскладка клавиатуры не важна.
-/// Сообщения идут прямо в окно ввода: в чужую программу текст не попадёт.
-pub fn put(host: HWND, units: &[u16]) {
+/// Окно, в котором компонент принимает мышь и клавиши.
+pub fn window(host: HWND) -> Option<HWND> {
     unsafe extern "system" fn each(hwnd: HWND, found: LPARAM) -> BOOL {
         let input = is_input(hwnd);
         if input {
@@ -56,9 +54,14 @@ pub fn put(host: HWND, units: &[u16]) {
     }
     let mut to = HWND::default();
     let _ = unsafe { EnumChildWindows(Some(host), Some(each), LPARAM(&raw mut to as isize)) };
-    if to.is_invalid() {
-        return;
-    }
+    (!to.is_invalid()).then_some(to)
+}
+
+/// Набирает текст в рабочем столе. Знак компонент берёт из старшей половины lParam сообщения
+/// с кодом VK_PACKET и отправляет серверу как есть, поэтому раскладка клавиатуры не важна.
+/// Сообщения идут прямо в окно ввода: в чужую программу текст не попадёт.
+pub fn put(host: HWND, units: &[u16]) {
+    let Some(to) = window(host) else { return };
     for &unit in units {
         let (key, high) = match unit {
             0x0A => (0x0D, 0x1C),

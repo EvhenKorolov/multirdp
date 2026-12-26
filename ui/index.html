@@ -5,6 +5,7 @@
 <title>MultiRDP</title>
 <link rel="stylesheet" href="style.css">
 <script src="changelog.js" defer></script>
+<script src="find.js" defer></script>
 <script src="app.js" defer></script>
 </head>
 <body>
@@ -49,11 +50,14 @@
       <label>Группа<input name="group" autocomplete="off" maxlength="60" list="groups" placeholder="Без группы"></label>
     </div>
     <datalist id="groups"></datalist>
+    <p class="hint warn" id="same" hidden></p>
     <div class="cols two">
       <label>Логин<input name="user" autocomplete="off" spellcheck="false" placeholder="user или DOMAIN\user"></label>
       <label>Пароль<input name="password" type="password" autocomplete="new-password"></label>
     </div>
     <p class="hint">Пароль хранится в диспетчере учётных данных Windows, а не в файле программы.</p>
+    <label>Метка<select name="mark"><option value="">Без метки</option><option value="work">Рабочий сервер: красная полоса над столом</option><option value="test">Тестовый сервер: синяя полоса</option></select></label>
+    <label>Заметка<textarea name="notes" rows="2" maxlength="1000" placeholder="Для чего сервер, кому звонить. Пароли сюда не пишите: заметка хранится открытым текстом"></textarea></label>
     <label class="check"><input name="slow" type="checkbox"> Медленная или нестабильная сеть</label>
     <p class="hint">Меньше цветов и украшений, без звука, дисков и принтеров, разрешение не больше 1280×800. Ввод идёт первым.</p>
     <label class="check"><input name="multimon" type="checkbox"> Рабочий стол на всех мониторах</label>
@@ -89,6 +93,19 @@
     <p class="hint">Подходят всем подключениям группы, у которых не указан свой логин. Когда пароль сменится, хватит поменять его здесь.</p>
     <menu><button type="button" class="danger ghost" id="ungroup">Удалить</button><i></i><button type="button" class="quiet" data-cancel>Отмена</button><button class="primary">Сохранить</button></menu>
   </form>
+</dialog>
+<dialog id="set">
+  <form method="dialog">
+    <h2></h2>
+    <p class="wrong" hidden></p>
+    <label>Название<input name="title" autocomplete="off" maxlength="60" placeholder="Например, Утро"></label>
+    <p class="hint">Отметьте серверы и выберите, где открывать каждый. Кнопка набора подключит все сразу.</p>
+    <div id="picks"></div>
+    <menu><button type="button" class="danger ghost" id="unset">Удалить</button><i></i><button type="button" class="quiet" data-cancel>Отмена</button><button class="primary">Сохранить</button></menu>
+  </form>
+</dialog>
+<dialog id="where">
+  <form method="dialog"><h2>На какой монитор?</h2><div id="map"></div><menu><button type="button" class="quiet" data-cancel>Отмена</button></menu></form>
 </dialog>
 <dialog id="confirm">
   <form method="dialog"><h2></h2><p class="sub"></p><menu><button class="quiet" value="no">Отмена</button><button class="danger" value="yes"></button></menu></form>

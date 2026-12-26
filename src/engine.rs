@@ -1,7 +1,7 @@
 //! Сеансы: их окна, состояние и переподключение. Всё, кроме `post`, работает в главном потоке.
 use crate::control::{Control, Event, Options};
-use crate::{bar, hint, input, tray};
-use multirdp_core::{domain, journal::Journal, policy, policy::Verdict, profiles::{Data, Profile, Store}, route::{self, Way}};
+use crate::{bar, hint, input, jump, notify, screens, screens::Screen, tray};
+use multirdp_core::{domain, journal::Journal, policy, policy::Verdict, profiles::{Data, Profile, Spot, Store}, route::{self, Way}};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -13,7 +13,7 @@ use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
+use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_CAPTION_COLOR, DWMWA_TEXT_COLOR, DWMWA_USE_IMMERSIVE_DARK_MODE};
 use windows::Win32::Graphics::Gdi::*;
 use windows::Win32::NetworkManagement::IpHelper::NotifyAddrChange;
 use windows::Win32::Storage::Xps::{PrintWindow, PRINT_WINDOW_FLAGS};
@@ -56,6 +56,13 @@ pub struct Layout {
     pub cover: i32,
 }
 
+/// Куда перенести стол.
+pub enum To {
+    Name(String),
+    /// На соседний монитор: 1 вправо, -1 влево.
+    Step(i32),
+}
+
 pub enum Msg {
     Open { profile: Profile, password: Option<String>, grab_keys: bool },
     Password(String, String),
@@ -64,6 +71,10 @@ pub enum Msg {
     Focus(String),
     Detach(String),
     Attach(String),
+    /// Перенести на другой монитор.
+    Screen(String, To),
+    /// Мониторы подключили, отключили или переставили.
+    Screens,
     /// Показать на всех мониторах.
     Span(String),
     Toggle(String),
@@ -74,6 +85,10 @@ pub enum Msg {
     Layout(Layout),
     Full(bool),
     Hotkeys(bool),
+    /// Клавиши быстрого перехода.
+    Jump(bool),
+    /// Название и метку поменяли: id, название, метка.
+    Look(String, String, String),
     Rdp(String, u32, Event),
     /// None: порт отвечает. Иначе какой дорогой туда шли.
     Probe(String, u32, Option<Way>),
@@ -145,6 +160,11 @@ enum Phase {
 struct Session {
     id: String,
     host: HWND,
+    /// Цветная полоса над столом с меткой.
+    strip: HWND,
+    /// Связь оборвалась: когда и сказали ли об этом уведомлением.
+    lost: Cell<Option<Instant>>,
+    told: Cell<bool>,
     profile: RefCell<Profile>,
     password: RefCell<String>,
     grab_keys: Cell<bool>,
@@ -171,6 +191,8 @@ struct Session {
     multi: Cell<bool>,
     /// Уже разворачивался на все мониторы: второй раз сам не лезет.
     spanned: Cell<bool>,
+    /// Уже открывался на запомненном мониторе.
+    placed: Cell<bool>,
     net: Cell<(u32, i32)>,
     rect: Cell<Option<Rect>>,
     shown: Cell<bool>,
@@ -249,13 +271,16 @@ fn engine() -> Option<Rc<Engine>> {
 const AWAY: i32 = -20_000;
 
 const HOST: PCWSTR = w!("MultiRDPHost");
+/// Номер клавиш быстрого перехода.
+const JUMP: i32 = 30;
 const FRAME: PCWSTR = w!("MultiRDPFrame");
+const STRIP: PCWSTR = w!("MultiRDPMark");
 const PUMP_CLASS: PCWSTR = w!("MultiRDPPump");
 
 pub fn start(app: AppHandle, main: HWND, hotkeys: bool) -> Result<()> {
     unsafe {
         let instance = GetModuleHandleW(None)?.into();
-        for (name, proc) in [(HOST, host_proc as WndProc), (FRAME, frame_proc), (PUMP_CLASS, pump_proc)] {
+        for (name, proc) in [(HOST, host_proc as WndProc), (FRAME, frame_proc), (STRIP, strip_proc), (PUMP_CLASS, pump_proc)] {
             let class = WNDCLASSW {
                 lpfnWndProc: Some(proc),
                 hInstance: instance,
@@ -321,6 +346,15 @@ pub fn start(app: AppHandle, main: HWND, hotkeys: bool) -> Result<()> {
     Ok(())
 }
 
+/// Цвет метки, как его хранит Windows: синий, зелёный, красный.
+fn tint(mark: &str) -> Option<u32> {
+    match mark {
+        "work" => Some(0x003f36d9),
+        "test" => Some(0x00d97b1f),
+        _ => None,
+    }
+}
+
 type WndProc = unsafe extern "system" fn(HWND, u32, WPARAM, LPARAM) -> LRESULT;
 
 unsafe extern "system" fn pump_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
@@ -329,6 +363,11 @@ unsafe extern "system" fn pump_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
             if let Some(e) = engine() {
                 e.pump(msg == WM_TIMER);
             }
+            LRESULT(0)
+        }
+        // Приходит окну-стоянке: окно для сообщений таких рассылок не получает.
+        WM_DISPLAYCHANGE => {
+            post(Msg::Screens);
             LRESULT(0)
         }
         WM_HOTKEY => {
@@ -361,6 +400,36 @@ unsafe extern "system" fn host_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM
     }
 }
 
+/// Полоса метки. Нажатия передаёт столу под ней, чтобы кнопки у верхнего края работали как обычно.
+unsafe extern "system" fn strip_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    match msg {
+        WM_MOUSEMOVE..=WM_MBUTTONDBLCLK => {
+            let owner = engine().and_then(|e| e.sessions.borrow().iter().find(|s| s.strip == hwnd).cloned());
+            if let Some((host, target)) = owner.and_then(|s| Some((s.host, input::window(s.host)?))) {
+                let mut p = [POINT { x: (lp.0 & 0xffff) as i16 as i32, y: (lp.0 >> 16 & 0xffff) as i16 as i32 }];
+                MapWindowPoints(Some(hwnd), Some(target), &mut p);
+                if msg != WM_MOUSEMOVE {
+                    let _ = SetFocus(Some(host));
+                }
+                let _ = PostMessageW(Some(target), msg, wp, LPARAM((p[0].y as isize & 0xffff) << 16 | p[0].x as isize & 0xffff));
+            }
+            LRESULT(0)
+        }
+        WM_PAINT => {
+            let mut ps = PAINTSTRUCT::default();
+            let dc = BeginPaint(hwnd, &mut ps);
+            let mut r = RECT::default();
+            let _ = GetClientRect(hwnd, &mut r);
+            let brush = CreateSolidBrush(COLORREF(GetWindowLongPtrW(hwnd, GWLP_USERDATA) as u32));
+            FillRect(dc, &r, brush);
+            let _ = DeleteObject(brush.into());
+            let _ = EndPaint(hwnd, &ps);
+            LRESULT(0)
+        }
+        _ => DefWindowProcW(hwnd, msg, wp, lp),
+    }
+}
+
 /// Отдельное окно вынесенного сеанса.
 unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     let Some(e) = engine() else { return DefWindowProcW(hwnd, msg, wp, lp) };
@@ -385,6 +454,11 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
         WM_DPICHANGED => {
             let r = &*(lp.0 as *const RECT);
             let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            LRESULT(0)
+        }
+        // Окно перетащили мышью: запоминаем монитор.
+        WM_EXITSIZEMOVE => {
+            s.remember(&e);
             LRESULT(0)
         }
         // Закрытие окна не обрывает сеанс, а возвращает его на вкладку.
@@ -426,9 +500,18 @@ impl Session {
                 e.area.get().0, e.area.get().1, Some(e.main), None, Some(GetModuleHandleW(None)?.into()), None,
             )?
         };
+        let strip = unsafe {
+            CreateWindowExW(
+                WS_EX_NOACTIVATE, STRIP, w!(""), WS_CHILD | WS_VISIBLE | WS_CLIPSIBLINGS, AWAY, 0, 1, 1, Some(e.main), None,
+                Some(GetModuleHandleW(None)?.into()), None,
+            )?
+        };
         Ok(Session {
             id: profile.id.clone(),
             host,
+            strip,
+            lost: Cell::new(None),
+            told: Cell::new(false),
             prompt: Cell::new(profile.prompt),
             profile: RefCell::new(profile),
             password: RefCell::new(password),
@@ -447,6 +530,7 @@ impl Session {
             park: e.park,
             multi: Cell::new(false),
             spanned: Cell::new(false),
+            placed: Cell::new(false),
             net: Cell::new((0, 0)),
             rect: Cell::new(None),
             shown: Cell::new(false),
@@ -508,6 +592,11 @@ impl Session {
 
     fn set(&self, e: &Engine, phase: Phase, note: &str) {
         self.log(e, &phase, note);
+        // Вышли сами, глядя на стол: сообщать не о чем.
+        let own = matches!(phase, Phase::Stopped) && e.near();
+        if self.connected() && !matches!(phase, Phase::Connected { .. }) && !note.is_empty() && !own {
+            self.lost.set(Some(Instant::now()));
+        }
         *self.phase.borrow_mut() = phase;
         *self.note.borrow_mut() = note.into();
         e.dirty.set(true);
@@ -652,7 +741,18 @@ impl Session {
                 });
                 self.set(e, Phase::Connected { since: Instant::now() }, "");
                 self.guard_at.set(Instant::now() + Duration::from_secs(30));
-                if *e.active.borrow() == self.id && e.front.get() {
+                let mine = *e.active.borrow() == self.id && e.front.get();
+                if !self.placed.replace(true) && !self.multi.get() && self.window.get().is_none() {
+                    let spot = e.app.state::<Mutex<Store>>().lock().unwrap().data.spots.get(&self.id).cloned();
+                    // Монитора может уже не быть, тогда стол остаётся в главном окне.
+                    if let Some((spot, screen)) = spot.and_then(|p| Some((p.clone(), screens::all(e.main).into_iter().find(|s| s.name == p.screen)?))) {
+                        self.open_window(e, Some(&screen), mine);
+                        if spot.full {
+                            self.toggle_full(e);
+                        }
+                    }
+                }
+                if mine {
                     if self.multi.get() && !self.spanned.get() {
                         self.span(e);
                     } else {
@@ -759,8 +859,13 @@ impl Session {
                 SetWindowRgn(self.host, region, true);
                 self.seen.set((r.w, r.h));
                 let _ = SetWindowPos(self.host, Some(HWND_TOP), r.x, r.y, r.w, r.h, SWP_NOACTIVATE);
+                self.mark(Some(Rect { y: r.y + cover, ..r }));
             } else if self.shown.get() {
-                self.shoot(e);
+                self.mark(None);
+                // После обрыва в окне уже пусто: оставляем прошлый снимок.
+                if self.connected() {
+                    self.shoot(e);
+                }
                 let had = self.has_focus();
                 let _ = SetWindowPos(self.host, None, AWAY, 0, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
                 if had {
@@ -769,6 +874,42 @@ impl Session {
             }
         }
         self.shown.set(visible);
+    }
+
+    /// Ставит полосу метки у верхнего края стола или убирает её.
+    fn mark(&self, at: Option<Rect>) {
+        let color = tint(&self.profile.borrow().mark);
+        unsafe {
+            if let Ok(parent) = GetParent(self.host) {
+                if GetParent(self.strip) != Ok(parent) {
+                    let _ = SetParent(self.strip, Some(parent));
+                }
+            }
+            match (at, color) {
+                (Some(r), Some(color)) => {
+                    SetWindowLongPtrW(self.strip, GWLP_USERDATA, color as isize);
+                    let h = (4 * GetDpiForWindow(self.host) as i32 / 96).max(4);
+                    let _ = SetWindowPos(self.strip, Some(HWND_TOP), r.x, r.y, r.w, h, SWP_NOACTIVATE);
+                    let _ = InvalidateRect(Some(self.strip), None, true);
+                }
+                _ => drop(SetWindowPos(self.strip, None, AWAY, 0, 1, 1, SWP_NOZORDER | SWP_NOACTIVATE)),
+            }
+        }
+    }
+
+    /// Заголовок своего окна: название, а у стола с меткой ещё её цвет и слово.
+    fn caption(&self) {
+        let Some(window) = self.window.get() else { return };
+        let p = self.profile.borrow();
+        let word = match p.mark.as_str() { "work" => " (рабочий)", "test" => " (тестовый)", _ => "" };
+        let title: Vec<u16> = format!("{}{word}", p.name).encode_utf16().chain([0]).collect();
+        let back = tint(&p.mark).unwrap_or(0xffff_ffff);
+        let text = if word.is_empty() { 0xffff_ffffu32 } else { 0x00ff_ffff };
+        unsafe {
+            let _ = SetWindowTextW(window, PCWSTR(title.as_ptr()));
+            let _ = DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &back as *const _ as _, 4);
+            let _ = DwmSetWindowAttribute(window, DWMWA_TEXT_COLOR, &text as *const _ as _, 4);
+        }
     }
 
     /// Уменьшенный снимок стола для карточки и фона.
@@ -784,35 +925,118 @@ impl Session {
     }
 
     fn detach(&self, e: &Engine) {
-        if self.window.get().is_some() {
-            return self.focus();
+        if self.window.get().is_none() {
+            self.open_window(e, None, true);
         }
-        let title: Vec<u16> = self.profile.borrow().name.encode_utf16().chain([0]).collect();
+        self.focus();
+        self.remember(e);
+    }
+
+    /// Запоминает, на каком мониторе своё окно, чтобы в следующий раз открыться там же.
+    fn remember(&self, e: &Engine) {
+        let Some(window) = self.window.get().filter(|_| !self.multi.get()) else { return };
+        let spot = Spot { screen: screens::name_of(window), full: self.restore.get().is_some() };
+        if e.app.state::<Mutex<Store>>().lock().unwrap().data.spots.get(&self.id) != Some(&spot) {
+            self.learn(e, |d| drop(d.spots.insert(self.id.clone(), spot)));
+        }
+    }
+
+    /// Переносит на другой монитор. Стол из главного окна занимает монитор целиком,
+    /// вынесенный сохраняет свой вид.
+    fn to_screen(&self, e: &Engine, to: To) {
+        if self.multi.get() {
+            let _ = e.app.emit("notice", "Этот стол и так занимает все мониторы");
+            return;
+        }
+        let list = screens::all(e.main);
+        let now = screens::name_of(self.window.get().unwrap_or(e.main));
+        let target = match to {
+            To::Name(name) => list.into_iter().find(|s| s.name == name),
+            To::Step(step) => screens::next(&list, &now, step),
+        };
+        let Some(screen) = target else {
+            let _ = e.app.emit("notice", "Второй монитор не найден");
+            return;
+        };
+        let Some(window) = self.window.get() else {
+            // Ещё не подключён: откроется там, когда войдёт.
+            if !self.connected() {
+                self.placed.set(false);
+                return self.learn(e, |d| drop(d.spots.insert(self.id.clone(), Spot { screen: screen.name, full: true })));
+            }
+            self.placed.set(true);
+            self.open_window(e, Some(&screen), true);
+            self.toggle_full(e);
+            self.focus();
+            return self.remember(e);
+        };
+        unsafe {
+            let mut place = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
+            if let Some(old) = self.restore.get() {
+                let r = old.rcNormalPosition;
+                // Из полного экрана окно вернётся уже на новом мониторе.
+                place = old;
+                place.rcNormalPosition = screens::fit(screen.work, (r.right - r.left, r.bottom - r.top), None);
+                self.restore.set(Some(place));
+                let r = screen.rect();
+                let _ = SetWindowPos(window, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER);
+                e.bar.set(None);
+                e.bar_until.set(Some(Instant::now() + Duration::from_secs(4)));
+            } else {
+                let _ = GetWindowPlacement(window, &mut place);
+                let wide = place.showCmd == SW_SHOWMAXIMIZED.0 as u32;
+                if wide || IsIconic(window).as_bool() {
+                    let _ = ShowWindow(window, SW_RESTORE);
+                }
+                let mut r = RECT::default();
+                let _ = GetWindowRect(window, &mut r);
+                let from = monitor(window);
+                let at = (r.left - from.left + screen.x, r.top - from.top + screen.y);
+                let r = screens::fit(screen.work, (r.right - r.left, r.bottom - r.top), Some(at));
+                let _ = SetWindowPos(window, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER);
+                if wide {
+                    let _ = ShowWindow(window, SW_MAXIMIZE);
+                }
+            }
+        }
+        self.focus();
+        self.remember(e);
+    }
+
+    /// Создаёт своё окно: на указанном мониторе или там, где решит Windows.
+    fn open_window(&self, e: &Engine, on: Option<&Screen>, focus: bool) {
         unsafe {
             let dpi = GetDpiForWindow(e.main) as i32;
             let Ok(instance) = GetModuleHandleW(None) else { return };
+            let (w, h) = (1200 * dpi / 96, 780 * dpi / 96);
+            let (x, y, w, h) = on.map_or((CW_USEDEFAULT, CW_USEDEFAULT, w, h), |s| {
+                let r = screens::fit(s.work, (w, h), None);
+                (r.left, r.top, r.right - r.left, r.bottom - r.top)
+            });
             let Ok(window) = CreateWindowExW(
-                WINDOW_EX_STYLE(0), FRAME, PCWSTR(title.as_ptr()), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, CW_USEDEFAULT,
-                CW_USEDEFAULT, 1200 * dpi / 96, 780 * dpi / 96, None, None, Some(instance.into()), None,
+                WINDOW_EX_STYLE(0), FRAME, w!(""), WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN, x, y, w, h, None, None, Some(instance.into()), None,
             ) else { return };
             let dark = 1i32;
             let _ = DwmSetWindowAttribute(window, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark as *const _ as _, 4);
             self.window.set(Some(window));
+            self.caption();
             let _ = SetParent(self.host, Some(window));
             let mut r = RECT::default();
             let _ = GetClientRect(window, &mut r);
             self.place(e, Rect { x: 0, y: 0, w: r.right, h: r.bottom });
-            let _ = ShowWindow(window, SW_SHOW);
+            let _ = ShowWindow(window, if focus { SW_SHOW } else { SW_SHOWNOACTIVATE });
         }
         bar::prepare(&e.app);
-        self.focus();
         e.dirty.set(true);
     }
 
     /// Занимает все мониторы.
     fn span(&self, e: &Engine) {
         self.spanned.set(true);
-        self.detach(e);
+        if self.window.get().is_none() {
+            self.open_window(e, None, true);
+        }
+        self.focus();
         if self.restore.get().is_none() {
             self.toggle_full(e);
         }
@@ -824,6 +1048,8 @@ impl Session {
             self.show(e);
             unsafe {
                 let _ = SetParent(self.host, Some(e.main));
+                // Вместе с окном пропала бы и полоса.
+                let _ = SetParent(self.strip, Some(e.main));
                 let _ = DestroyWindow(window);
             }
             self.restore.set(None);
@@ -956,6 +1182,7 @@ impl Engine {
                 s.attempt.set(0);
                 s.was_up.set(false);
                 s.spanned.set(false);
+                s.placed.set(false);
                 if password.is_none() && s.password.borrow().is_empty() && !s.prompt.get() {
                     s.set(self, Phase::Password, "");
                 } else {
@@ -977,6 +1204,7 @@ impl Engine {
                     hint::hide(&self.app, &id);
                     self.sessions.borrow_mut().retain(|x| x.id != id);
                     SHOTS.lock().unwrap().get_or_insert_default().remove(&id);
+                    let _ = unsafe { DestroyWindow(s.strip) };
                     let _ = unsafe { DestroyWindow(s.host) };
                     self.dirty.set(true);
                 }
@@ -998,9 +1226,44 @@ impl Engine {
                     s.detach(self);
                 }
             }
+            Msg::Screen(id, to) => {
+                if let Some(s) = self.find(&id) {
+                    s.to_screen(self, to);
+                }
+            }
+            Msg::Screens => {
+                for s in self.all() {
+                    // Монитор отключили: Windows переносит окно, но размер полного экрана оставляет прежним.
+                    if let Some(window) = s.window.get().filter(|_| s.restore.get().is_some() && !s.multi.get()) {
+                        let r = monitor(window);
+                        let _ = unsafe { SetWindowPos(window, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE) };
+                    }
+                }
+                let _ = self.app.emit("screens", ());
+            }
+            Msg::Jump(on) => unsafe {
+                let _ = UnregisterHotKey(Some(self.pump), JUMP);
+                // Эти клавиши берём всегда: в них и смысл, что работают из любой программы.
+                let ok = !on || RegisterHotKey(Some(self.pump), JUMP, MOD_CONTROL | MOD_ALT | MOD_NOREPEAT, VK_M.0 as u32).is_ok();
+                jump::set_ready(ok);
+                if on && ok {
+                    jump::prepare(&self.app);
+                }
+            },
+            Msg::Look(id, name, mark) => {
+                if let Some(s) = self.find(&id) {
+                    let mut p = s.profile.borrow_mut();
+                    (p.name, p.mark) = (name, mark);
+                    drop(p);
+                    s.caption();
+                    s.show(self);
+                }
+            }
             Msg::Attach(id) => {
                 if let Some(s) = self.find(&id) {
                     s.attach(self);
+                    // Вернули в главное окно: в следующий раз откроется тоже в нём.
+                    s.learn(self, |d| drop(d.spots.remove(&id)));
                 }
             }
             Msg::Span(id) => {
@@ -1011,6 +1274,7 @@ impl Engine {
             Msg::Toggle(id) => {
                 if let Some(s) = self.find(&id) {
                     s.toggle_full(self);
+                    s.remember(self);
                 }
             }
             Msg::Minimize(id) => {
@@ -1173,11 +1437,51 @@ impl Engine {
                 _ => {}
             }
         }
+        self.tell();
         self.type_on();
         self.track_focus();
         self.track_bar();
         if self.full.get() {
             self.track_edge();
+        }
+    }
+
+    /// Активно одно из наших окон: главное или вынесенный стол.
+    fn near(&self) -> bool {
+        let top = unsafe { GetForegroundWindow() };
+        top == self.main || self.all().iter().any(|s| s.window.get() == Some(top))
+    }
+
+    /// Сообщает об обрыве связи, если программа не на виду. Короткий сбой, который
+    /// прошёл сам, не беспокоит, а несколько обрывов сразу складываются в одно уведомление.
+    fn tell(&self) {
+        let all = self.all();
+        let names = |list: &[&Rc<Session>]| list.iter().map(|s| s.profile.borrow().name.clone()).collect::<Vec<_>>().join(", ");
+        let only = |list: &[&Rc<Session>]| (list.len() == 1).then(|| list[0].id.clone());
+        for s in all.iter().filter(|s| s.connected() && !s.told.get()) {
+            s.lost.set(None);
+        }
+        let due = |s: &&Rc<Session>| !s.told.get() && s.lost.get().is_some_and(|t| t.elapsed() > Duration::from_secs(5));
+        let gone: Vec<_> = all.iter().filter(due).collect();
+        if !gone.is_empty() {
+            // Ждём остальных: при обрыве сети столы замечают его не одновременно.
+            if all.iter().any(|s| !s.told.get() && s.lost.get().is_some_and(|t| t.elapsed() <= Duration::from_secs(5))) && gone.iter().all(|s| s.lost.get().is_some_and(|t| t.elapsed() < Duration::from_secs(12))) {
+                return;
+            }
+            let quiet = self.near() || !self.app.state::<Mutex<Store>>().lock().unwrap().data.settings.notify;
+            gone.iter().for_each(|s| if quiet { s.lost.set(None) } else { s.told.set(true) });
+            if !quiet {
+                let retry = gone.iter().any(|s| matches!(s.phase(), Phase::Waiting { .. } | Phase::Probing | Phase::Connecting));
+                let why = if retry { "Программа подключится снова сама.".into() } else { gone[0].note.borrow().clone() };
+                notify::show(&self.app, &format!("Нет связи: {}", names(&gone)), &why, only(&gone));
+            }
+        }
+        let told: Vec<_> = all.iter().filter(|s| s.told.get()).collect();
+        if !told.is_empty() && told.iter().all(|s| s.connected()) {
+            told.iter().for_each(|s| { s.told.set(false); s.lost.set(None) });
+            if !self.near() {
+                notify::show(&self.app, "Связь восстановлена", &names(&told), only(&told));
+            }
         }
     }
 
@@ -1295,10 +1599,11 @@ impl Engine {
             None => {
                 let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
                 let _ = unsafe { GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info) };
-                let screen = info.rcMonitor;
+                // Стол на одном мониторе: панель нужна на нём, а не там, где сейчас мышь.
+                let screen = if s.multi.get() { info.rcMonitor } else { monitor(top) };
                 let middle = (screen.left + screen.right) / 2;
-                if started || p.y < screen.top + 2 && (p.x - middle).abs() < (screen.right - screen.left) / 4 {
-                    self.bar.set(bar::show(&self.app, screen, &s.id, &s.profile.borrow().name));
+                if started || p.y >= screen.top && p.y < screen.top + 2 && (p.x - middle).abs() < (screen.right - screen.left) / 4 {
+                    self.bar.set(bar::show(&self.app, screen, &s.id, &s.profile.borrow().name, &s.profile.borrow().mark));
                 }
             }
         }
@@ -1308,9 +1613,11 @@ impl Engine {
     fn register(&self, on: bool) {
         let mods = MOD_CONTROL | MOD_ALT;
         let digits = (1..=9).map(|n| (n, 0x30 + n as u32));
-        let keys = digits.chain([(20, VK_LEFT.0 as u32), (21, VK_RIGHT.0 as u32), (22, VK_RETURN.0 as u32), (23, VK_HOME.0 as u32), (24, VK_INSERT.0 as u32)]);
+        let keys = digits.chain([(20, VK_LEFT.0 as u32), (21, VK_RIGHT.0 as u32), (22, VK_RETURN.0 as u32), (23, VK_HOME.0 as u32), (24, VK_INSERT.0 as u32), (25, VK_LEFT.0 as u32), (26, VK_RIGHT.0 as u32)]);
         for (id, key) in keys {
             unsafe {
+                // 25 и 26: те же стрелки с Shift.
+                let mods = if id > 24 { mods | MOD_SHIFT } else { mods };
                 let _ = if on { RegisterHotKey(Some(self.pump), id, mods | MOD_NOREPEAT, key) } else { UnregisterHotKey(Some(self.pump), id) };
             }
         }
@@ -1318,17 +1625,25 @@ impl Engine {
     }
 
     fn hotkey(&self, id: i32) {
+        if id == JUMP {
+            return jump::toggle(&self.app);
+        }
         let top = unsafe { GetForegroundWindow() };
-        if id == 24 {
+        if matches!(id, 24..=26) {
             let own = self.all().into_iter().find(|s| s.window.get() == Some(top));
             if let Some(s) = own.or_else(|| self.find(&self.active.borrow()).filter(|s| s.shown.get() && s.window.get().is_none())) {
-                post(Msg::Paste(s.id.clone()));
+                let id2 = s.id.clone();
+                post(match id {
+                    24 => Msg::Paste(id2),
+                    25 => Msg::Screen(id2, To::Step(-1)),
+                    _ => Msg::Screen(id2, To::Step(1)),
+                });
             }
             return;
         }
         if id == 22 {
             if let Some(s) = self.all().iter().find(|s| s.window.get() == Some(top)) {
-                return s.toggle_full(self);
+                return post(Msg::Toggle(s.id.clone()));
             }
         } else if top != self.main {
             let _ = unsafe { SetForegroundWindow(self.main) };

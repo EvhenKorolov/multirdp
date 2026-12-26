@@ -29,6 +29,27 @@ pub struct Profile {
     pub multimon: bool,
     /// Сервер не берёт сохранённый пароль: сразу открываем окно Windows.
     pub prompt: bool,
+    /// work, test или пусто: цветная полоса над столом.
+    pub mark: String,
+    pub notes: String,
+}
+
+/// Набор: какие столы открыть вместе и где.
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Set {
+    pub id: String,
+    pub name: String,
+    pub items: Vec<SetItem>,
+}
+
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct SetItem {
+    /// Id подключения.
+    pub id: String,
+    /// Имя монитора. Пусто: в окне программы.
+    pub screen: String,
 }
 
 #[derive(Serialize, Deserialize, Clone, Default, Debug)]
@@ -63,6 +84,8 @@ impl Default for Profile {
             group: String::new(),
             multimon: false,
             prompt: false,
+            mark: String::new(),
+            notes: String::new(),
         }
     }
 }
@@ -81,6 +104,10 @@ impl Profile {
         self.user = self.user.trim().into();
         self.gateway = self.gateway.trim().into();
         self.name = self.name.trim().into();
+        self.notes = self.notes.trim().into();
+        if !matches!(self.mark.as_str(), "work" | "test") {
+            self.mark.clear();
+        }
         if self.host.is_empty() {
             return Err("Укажите адрес компьютера".into());
         }
@@ -152,6 +179,12 @@ pub struct Settings {
     pub widget_open_only: bool,
     /// Проверять, отвечают ли закрытые подключения.
     pub probe: bool,
+    /// Закрытые подключения в обзоре строками, без картинок.
+    pub compact: bool,
+    /// Уведомлять об обрыве связи, пока программа не на виду.
+    pub notify: bool,
+    /// Ctrl+Alt+M открывает быстрый переход из любой программы.
+    pub jump: bool,
 }
 
 impl Default for Settings {
@@ -170,6 +203,9 @@ impl Default for Settings {
             widget_tiles: false,
             widget_open_only: false,
             probe: true,
+            compact: true,
+            notify: true,
+            jump: true,
         }
     }
 }
@@ -179,12 +215,24 @@ impl Default for Settings {
 pub struct Data {
     pub profiles: Vec<Profile>,
     pub groups: Vec<Group>,
+    pub sets: Vec<Set>,
     pub settings: Settings,
     /// Что было открыто при выходе.
     pub open: Vec<String>,
     pub widget_at: Option<(i32, i32)>,
+    /// На каком мониторе был открыт вынесенный стол: по id подключения.
+    pub spots: std::collections::HashMap<String, Spot>,
     /// Подключения, которые уже открывались через VPN.
     pub via_vpn: Vec<String>,
+}
+
+/// Место рабочего стола на мониторе.
+#[derive(Serialize, Deserialize, Clone, Default, Debug, PartialEq)]
+#[serde(default)]
+pub struct Spot {
+    /// Имя монитора в Windows, например \\.\DISPLAY2.
+    pub screen: String,
+    pub full: bool,
 }
 
 /// Копия настроек для переноса на другой компьютер. Паролей в ней нет.
@@ -196,6 +244,8 @@ pub struct Backup {
     pub profiles: Vec<Profile>,
     #[serde(default)]
     pub groups: Vec<Group>,
+    #[serde(default)]
+    pub sets: Vec<Set>,
     #[serde(default)]
     pub settings: Settings,
 }
@@ -245,7 +295,7 @@ impl Store {
 
     fn free_id(&self) -> String {
         let mut n = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis());
-        let taken = |id: &str| self.profile(id).is_some() || self.data.groups.iter().any(|g| g.id == id);
+        let taken = |id: &str| self.profile(id).is_some() || self.data.groups.iter().any(|g| g.id == id) || self.data.sets.iter().any(|s| s.id == id);
         while taken(&format!("{n:x}")) {
             n += 1;
         }
@@ -277,6 +327,40 @@ impl Store {
         Ok(id)
     }
 
+    pub fn put_set(&mut self, mut s: Set) -> Result<String, String> {
+        s.name = s.name.trim().into();
+        if s.name.is_empty() {
+            return Err("Укажите название набора".into());
+        }
+        if self.data.sets.iter().any(|x| x.id != s.id && x.name.to_lowercase() == s.name.to_lowercase()) {
+            return Err("Набор с таким названием уже есть".into());
+        }
+        s.items.retain(|i| self.profile(&i.id).is_some());
+        if s.items.is_empty() {
+            return Err("Отметьте хотя бы одно подключение".into());
+        }
+        if s.id.is_empty() {
+            s.id = self.free_id();
+        }
+        let id = s.id.clone();
+        match self.data.sets.iter_mut().find(|x| x.id == id) {
+            Some(old) => *old = s,
+            None => self.data.sets.push(s),
+        }
+        Ok(id)
+    }
+
+    /// Удаляет подключение и всё, что о нём помним. Опустевшие наборы уходят вместе с ним.
+    pub fn remove(&mut self, id: &str) {
+        let d = &mut self.data;
+        d.profiles.retain(|p| p.id != id);
+        d.open.retain(|x| x != id);
+        d.via_vpn.retain(|x| x != id);
+        d.spots.remove(id);
+        d.sets.iter_mut().for_each(|s| s.items.retain(|i| i.id != id));
+        d.sets.retain(|s| !s.items.is_empty());
+    }
+
     /// Подключения из удалённой группы остаются в списке.
     pub fn remove_group(&mut self, id: &str) {
         self.data.groups.retain(|g| g.id != id);
@@ -299,8 +383,8 @@ impl Store {
     }
 
     pub fn backup(&self) -> Backup {
-        let Data { profiles, groups, settings, .. } = self.data.clone();
-        Backup { multirdp_backup: 1, profiles, groups, settings }
+        let Data { profiles, groups, sets, settings, .. } = self.data.clone();
+        Backup { multirdp_backup: 1, profiles, groups, sets, settings }
     }
 
     /// Добавляет из копии то, чего здесь нет, и берёт её настройки. Возвращает, сколько добавлено.
@@ -320,15 +404,23 @@ impl Store {
             ids.insert(old, id);
         }
         let mut added = 0;
+        let mut known = std::collections::HashMap::new();
         for p in copy.profiles {
+            let old = p.id.clone();
             let Ok(p) = p.tidy() else { continue };
             let group = ids.get(&p.group).cloned().unwrap_or_default();
             let same = |x: &Profile| (&x.name, &x.host, x.port, &x.user) == (&p.name, &p.host, p.port, &p.user);
-            if self.data.profiles.iter().any(same) {
+            if let Some(x) = self.data.profiles.iter().find(|x| same(x)) {
+                known.insert(old, x.id.clone());
                 continue;
             }
-            self.put(Profile { id: String::new(), group, ..p });
+            known.insert(old, self.put(Profile { id: String::new(), group, ..p }));
             added += 1;
+        }
+        for s in copy.sets {
+            let items = s.items.into_iter().filter_map(|i| Some(SetItem { id: known.get(&i.id)?.clone(), ..i })).collect();
+            // Набор с таким названием уже есть: оставляем здешний.
+            let _ = self.put_set(Set { id: String::new(), items, ..s });
         }
         self.data.settings = copy.settings;
         Ok(added)
@@ -353,6 +445,29 @@ mod tests {
     fn changelog_has_this_version() {
         let first = include_str!("../ui/changelog.js").split("version: '").nth(1).unwrap_or("");
         assert!(first.starts_with(concat!(env!("CARGO_PKG_VERSION"), "'")), "добавьте запись в ui/changelog.js");
+    }
+
+    #[test]
+    fn sets_follow_profiles() {
+        let mut db = Store { path: PathBuf::new(), data: Data::default() };
+        let (a, b) = (db.put(Profile { name: "a".into(), ..at("a") }), db.put(Profile { name: "b".into(), ..at("b") }));
+        let item = |id: &str| SetItem { id: id.into(), screen: String::new() };
+        let set = |name: &str, items| Set { id: String::new(), name: name.into(), items };
+        assert!(db.put_set(set(" ", vec![item(&a)])).is_err());
+        assert!(db.put_set(set("Пусто", vec![item("нет")])).is_err());
+        db.put_set(set("Утро", vec![item(&a), item(&b)])).unwrap();
+        db.put_set(set("Один", vec![item(&a)])).unwrap();
+        assert!(db.put_set(set("утро", vec![item(&a)])).is_err());
+        // На другом компьютере у подключений другие id.
+        let mut other = Store { path: PathBuf::new(), data: Data::default() };
+        assert_eq!(other.restore(db.backup()), Ok(2));
+        assert_eq!(other.data.sets.len(), 2);
+        assert!(other.data.sets.iter().flat_map(|s| &s.items).all(|i| other.profile(&i.id).is_some()));
+        assert_eq!(other.restore(db.backup()), Ok(0));
+        assert_eq!(other.data.sets.len(), 2);
+        db.remove(&a);
+        assert_eq!(db.data.sets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Утро"]);
+        assert_eq!(db.data.sets[0].items, [item(&b)]);
     }
 
     #[test]

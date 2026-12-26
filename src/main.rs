@@ -5,15 +5,18 @@ mod control;
 mod engine;
 mod hint;
 mod input;
+mod jump;
+mod notify;
+mod screens;
 mod startup;
 mod tray;
 mod updates;
 mod widget;
 
-use engine::{post, Layout, Msg};
+use engine::{post, Layout, Msg, To};
 use multirdp_core::{
     journal::{Entry, Journal},
-    profiles::{Backup, Group, Profile, Settings, Store},
+    profiles::{Backup, Group, Profile, Set, Settings, Spot, Store},
     rdpfile, secrets,
 };
 use serde::Serialize;
@@ -47,7 +50,11 @@ struct GroupItem {
 struct Snapshot {
     profiles: Vec<Item>,
     groups: Vec<GroupItem>,
+    sets: Vec<Set>,
+    spots: std::collections::HashMap<String, Spot>,
     settings: Settings,
+    /// Клавиши быстрого перехода свободны.
+    jump_ready: bool,
     open: Vec<String>,
     version: &'static str,
 }
@@ -84,7 +91,10 @@ fn snapshot(db: Db) -> Snapshot {
     Snapshot {
         profiles: db.data.profiles.iter().map(item).collect(),
         groups: db.data.groups.iter().map(group).collect(),
+        sets: db.data.sets.clone(),
+        spots: db.data.spots.clone(),
         settings: db.data.settings.clone(),
+        jump_ready: jump::ready(),
         open: db.data.open.clone(),
         version: env!("CARGO_PKG_VERSION"),
     }
@@ -101,6 +111,7 @@ fn save_profile(app: AppHandle, db: Db, profile: Profile, password: Option<Strin
     // Свой пароль вместе с логином группы был бы чужой парой и заблокировал бы запись.
     let inherits = db.login_group(&profile).is_some();
     drop(db);
+    post(Msg::Look(id.clone(), profile.name, profile.mark));
     listed(&app);
     match password.as_deref() {
         _ if inherits => secrets::forget(&id),
@@ -141,13 +152,38 @@ fn remove_group(app: AppHandle, db: Db, id: String) -> Res<()> {
 }
 
 #[tauri::command]
+fn save_set(app: AppHandle, db: Db, set: Set) -> Res<String> {
+    let mut db = db.lock().unwrap();
+    let id = db.put_set(set)?;
+    save(&db)?;
+    drop(db);
+    listed(&app);
+    Ok(id)
+}
+
+#[tauri::command]
+fn remove_set(app: AppHandle, db: Db, id: String) -> Res<()> {
+    let mut db = db.lock().unwrap();
+    db.data.sets.retain(|s| s.id != id);
+    save(&db)?;
+    drop(db);
+    listed(&app);
+    Ok(())
+}
+
+/// Открывает набор из трея или быстрого перехода.
+#[tauri::command]
+fn go_set(app: AppHandle, id: String) {
+    tray::show(&app);
+    let _ = app.emit("open-set", id);
+}
+
+#[tauri::command]
 fn remove_profile(app: AppHandle, db: Db, id: String) -> Res<()> {
     post(Msg::Close(id.clone()));
     secrets::forget(&id);
     let mut db = db.lock().unwrap();
-    db.data.profiles.retain(|p| p.id != id);
-    db.data.open.retain(|x| *x != id);
-    db.data.via_vpn.retain(|x| *x != id);
+    db.remove(&id);
     save(&db)?;
     drop(db);
     listed(&app);
@@ -167,6 +203,7 @@ fn reorder(app: AppHandle, db: Db, ids: Vec<String>) -> Res<()> {
 #[tauri::command]
 fn save_settings(app: AppHandle, db: Db, settings: Settings) -> Res<()> {
     post(Msg::Hotkeys(settings.hotkeys));
+    post(Msg::Jump(settings.jump));
     let mut db = db.lock().unwrap();
     db.data.settings = settings.clone();
     save(&db)?;
@@ -239,6 +276,7 @@ async fn import_settings(app: AppHandle, db: Db<'_>) -> Res<Option<usize>> {
     let settings = db.data.settings.clone();
     drop(db);
     post(Msg::Hotkeys(settings.hotkeys));
+    post(Msg::Jump(settings.jump));
     let _ = app.emit("settings", settings);
     listed(&app);
     Ok(Some(added))
@@ -340,6 +378,12 @@ fn act(id: String, what: String) {
     });
 }
 
+/// Переносит стол на монитор: названный или соседний, если передан шаг.
+#[tauri::command]
+fn to_screen(id: String, screen: Option<String>, step: Option<i32>) {
+    post(Msg::Screen(id, screen.map_or(To::Step(step.unwrap_or(1)), To::Name)));
+}
+
 #[tauri::command]
 fn layout(layout: Layout) {
     post(Msg::Layout(layout));
@@ -386,8 +430,10 @@ fn main() {
             let window = app.get_webview_window("main").ok_or("нет главного окна")?;
             app.manage(Mutex::new(Journal::load(dir.join("journal.jsonl"))));
             let hotkeys = store.data.settings.hotkeys;
+            let jump = store.data.settings.jump;
             app.manage(Mutex::new(store));
             engine::start(app.handle().clone(), window.hwnd()?, hotkeys)?;
+            post(Msg::Jump(jump));
             let handle = app.handle().clone();
             std::thread::spawn(move || updates::run(handle));
             tray::build(app.handle())?;
@@ -402,11 +448,17 @@ fn main() {
                     api.prevent_close();
                     if window.label() == "hint" {
                         hint::hint_close(window.app_handle().clone());
+                    } else if window.label() == "jump" {
+                        let _ = window.hide();
                     } else if window.label() == "main" && db().lock().unwrap().data.settings.close_to_tray {
                         let _ = window.hide();
                     } else if window.label() == "main" {
                         post(Msg::Quit);
                     }
+                }
+                // Щёлкнули мимо: быстрый переход больше не нужен.
+                WindowEvent::Focused(false) if window.label() == "jump" => {
+                    let _ = window.hide();
                 }
                 WindowEvent::Moved(at) if window.label() == "widget" && engine::widget_ready() => {
                     db().lock().unwrap().data.widget_at = Some((at.x, at.y));
@@ -418,6 +470,7 @@ fn main() {
             snapshot, save_profile, remove_profile, reorder, save_settings, import_rdp, open, close, password, act,
             layout, fullscreen, ready, open_link, updates::check_update, updates::install_update,
             hint::hint_list, hint::hint_password, hint::hint_copy, hint::hint_size, hint::hint_close,
+            save_set, remove_set, go_set, to_screen, screens::screens, screens::dropped,
             export_settings, import_settings, journal, clear_journal, has_vpn, open_vpn,
             save_group, remove_group, bar::bar, autostart, set_autostart, go, hide, engine::shots, widget::reach, widget::widget_size
         ])

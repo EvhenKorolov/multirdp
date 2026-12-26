@@ -2,14 +2,15 @@ const { invoke } = window.__TAURI__.core, { listen } = window.__TAURI__.event;
 const win = window.__TAURI__.window.getCurrentWindow();
 const $ = s => document.querySelector(s);
 
-let profiles = [], groups = [], settings = {}, page = '', full = false, view = ''; // view: '', 'about' или 'settings', когда не выбрано подключение
-let version = '', reach = {}, query = '', hasVpn = false;
+let profiles = [], groups = [], sets = [], spots = {}, jumpReady = true, settings = {}, page = '', full = false, view = ''; // view: '', 'about' или 'settings', когда не выбрано подключение
+let version = '', reach = {}, query = '', hasVpn = false, screens = [];
 const sessions = new Map(), shots = new Map();
 
 const ICONS = {
   all: 'M5 5l7 7-7 7M12 5l7 7-7 7', fold: 'M6 9l6 6 6-6', home: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z', desk: 'M3 5h18v11H3zM9 20h6M12 16v4', edit: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3',
   tiles: 'M4 5h7v14H4zM13 5h7v6h-7zM13 13h7v6h-7z', pop: 'M13 5h6v6M19 5l-8 8M17 14v5H5V7h5', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
-  type: 'M5 6h14M12 6v13M9 19h6', keys: 'M3 7h18v10H3zM7 14h10M7 10.500h.01M11 10.500h.01M15 10.500h.01', off: 'M12 4v8M6.600 7.500a8 8 0 1 0 10.800 0', x: 'M6 6l12 12M18 6L6 18',
+  plus: 'M12 5v14M5 12h14', set: 'M8 4h12v9H8zM4 9v11h12v-3', rows: 'M4 7h16M4 12h16M4 17h16', cards: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z',
+  screen: 'M3 5h11v8H3zM8.500 13v4M6 17h5M17 9h4v8h-7M18 13l3-4-3-4', type: 'M5 6h14M12 6v13M9 19h6', keys: 'M3 7h18v10H3zM7 14h10M7 10.500h.01M11 10.500h.01M15 10.500h.01', off: 'M12 4v8M6.600 7.500a8 8 0 1 0 10.800 0', x: 'M6 6l12 12M18 6L6 18',
 };
 
 /* Создаёт элемент. Текст всегда попадает в textContent, поэтому имена не станут разметкой. */
@@ -30,6 +31,13 @@ function icon(name) {
 }
 const tool = (name, title, onclick, pressed) => h('button', { class: 'icon', title, 'aria-label': title, 'aria-pressed': pressed, onclick: e => { e.stopPropagation(); onclick(); } }, icon(name));
 
+const tag = p => MARKS[p?.mark] && h('i', { class: `tag ${p.mark}` }, MARKS[p.mark]);
+/* Подозрительное в настройках подключения: чужой адрес легко принять за свой. */
+function doubt(p) {
+  if (/^\d+\.\d+\.\d+\.\d+$/.test(p.name) && p.name !== p.host) return `Адрес не совпадает с названием: ${p.host}`;
+  const twin = profiles.find(x => x.id !== p.id && x.host.toLowerCase() === p.host.toLowerCase() && x.port === p.port && (x.login ?? x.user) === (p.login ?? p.user));
+  return twin ? `Тот же адрес и логин, что у «${twin.name}»` : '';
+}
 const find = id => profiles.find(p => p.id === id);
 const members = id => profiles.filter(p => p.group === id);
 const loose = () => profiles.filter(p => !groups.some(g => g.id === p.group));
@@ -45,7 +53,7 @@ function label(p) {
   if (s.phase === 'connected') return 'Подключено' + (s.rtt > 0 ? `, ${s.rtt} мс` : '') + (s.detached ? ', в своём окне' : '');
   if (s.phase === 'waiting') return `Нет связи, повтор через ${left(s)} с`;
   if (s.phase === 'connecting') return s.attempt ? 'Переподключение…' : 'Подключение…';
-  return s.phase === 'password' ? 'Нужен пароль' : 'Отключено';
+  return s.phase === 'password' ? 'Нужен пароль' : s.note || 'Отключено';
 }
 
 /* `top`: поверх рабочего стола страницу не видно, поэтому пишем в заголовке окна. */
@@ -82,7 +90,45 @@ function openGroup(id) {
   if (find(page)?.group !== id) select((list.find(p => !sessions.has(p.id)) ?? list[0]).id);
   for (const p of list) if (!sessions.has(p.id)) open(p.id);
 }
+/* Открывает набор: каждый стол на своём мониторе или в этом окне. */
+async function openSet(s) {
+  screens = await invoke('screens');
+  const list = s.items.filter(i => find(i.id)), there = i => i.screen && !find(i.id).multimon && screens.some(x => x.name === i.screen);
+  const lost = list.filter(i => i.screen && !screens.some(x => x.name === i.screen));
+  const inner = list.filter(i => !there(i));
+  page = inner[0]?.id ?? ''; view = '';
+  for (const { id } of list) if (!sessions.has(id)) sessions.set(id, { id, phase: 'connecting', note: '', attempt: 0, fresh: true });
+  render();
+  for (const i of list) {
+    const s = sessions.get(i.id);
+    if (!s || s.fresh || ['password', 'stopped'].includes(s.phase)) await call('open', { id: i.id }).catch(() => {});
+    if (there(i)) await invoke('to_screen', { id: i.id, screen: i.screen });
+    else if (s?.detached || spots[i.id]) await act(i.id, 'attach');
+  }
+  if (page) act(page, 'focus');
+  if (lost.length) toast(`Нет нужного монитора, открываю в программе: ${lost.map(i => find(i.id)?.name).join(', ')}`);
+}
 const closeGroup = id => { for (const p of members(id)) if (sessions.has(p.id)) close(p.id); };
+/* Два монитора: сразу на другой. Больше: спрашиваем, на какой. */
+async function toScreen(id) {
+  screens = await invoke('screens');
+  if (screens.length < 3) return invoke('to_screen', { id, step: 1 });
+  const x0 = Math.min(...screens.map(s => s.x)), y0 = Math.min(...screens.map(s => s.y)), w = Math.max(...screens.map(s => s.x + s.w)) - x0, hh = Math.max(...screens.map(s => s.y + s.h)) - y0, pc = v => `${v * 100}%`;
+  const map = $('#map'); map.style.aspectRatio = `${w} / ${hh}`;
+  map.replaceChildren(...screens.map((s, i) => {
+    const b = h('button', { type: 'button', onclick: () => { $('#where').close(); invoke('to_screen', { id, screen: s.name }); } }, h('b', {}, i + 1), h('small', {}, s.here ? 'Здесь программа' : `${s.w}×${s.h}`));
+    Object.assign(b.style, { left: pc((s.x - x0) / w), top: pc((s.y - y0) / hh), width: pc(s.w / w), height: pc(s.h / hh) });
+    return b;
+  }));
+  dialog($('#where'));
+}
+/* Подключение отпустили за пределами окна: открываем его на том мониторе. */
+async function dropOut(id) {
+  const screen = await invoke('dropped');
+  if (!screen || !find(id)) return;
+  if (!sessions.has(id)) { sessions.set(id, { id, phase: 'connecting', note: '', attempt: 0 }); render(); await call('open', { id }); }
+  invoke('to_screen', { id, screen });
+}
 const act = (id, what) => invoke('act', { id, what });
 function setFull(on) {
   if (on && !page) return;
@@ -111,10 +157,10 @@ function render() {
 
 function renderNav() {
   const item = p => {
-    const e = h('div', { class: `item ${look(sessions.get(p.id))} ${page === p.id ? 'sel' : ''}`, 'data-hue': p.hue, 'data-id': p.id, tabindex: 0, role: 'button', draggable: 'true', title: settings.rail ? `${p.name}\n${label(p)}` : null,
+    const e = h('div', { class: `item ${look(sessions.get(p.id))} ${page === p.id ? 'sel' : ''}`, 'data-hue': p.hue, 'data-id': p.id, tabindex: 0, role: 'button', draggable: 'true', 'data-mark': p.mark || null, title: [settings.rail && `${p.name}\n${label(p)}`, MARKS[p.mark], p.notes].filter(Boolean).join('\n') || null,
       onclick: () => select(p.id), onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) select(p.id); },
-      ondragstart: e => { e.dataTransfer.setData('text/plain', p.id); e.dataTransfer.effectAllowed = 'move'; renderNav.drag = p.id; },
-      ondragend: () => { renderNav.drag = null; render(); },
+      ondragstart: e => { e.dataTransfer.setData('application/x-multirdp', p.id); e.dataTransfer.effectAllowed = 'move'; renderNav.drag = p.id; },
+      ondragend: e => { const out = e.dataTransfer.dropEffect === 'none'; renderNav.drag = null; render(); if (out) dropOut(p.id); },
       ondragover: e => { if (renderNav.drag) { e.preventDefault(); e.currentTarget.classList.add('drop'); } }, ondragleave: e => e.currentTarget.classList.remove('drop'),
       ondrop: e => { e.preventDefault(); move(renderNav.drag, p.id); },
     }, h('div', { class: 'ico' }, initials(p.name)), h('div', { class: 'txt' }, h('b', {}, p.name), h('span', { 'data-label': p.id }, label(p))),
@@ -152,7 +198,7 @@ async function move(id, before) {
 function renderBar() {
   const p = find(page), s = sessions.get(page), up = [...sessions.values()].filter(s => s.phase === 'connected').length;
   if (full) $('#head').replaceChildren(...opened().map(x => h('button', { class: `chip ${x.id === page ? 'sel' : ''}`, 'data-hue': x.hue, onclick: () => select(x.id) }, x.name)));
-  else if (p) $('#head').replaceChildren(h('b', {}, p.name), h('span', { 'data-label': p.id }, label(p)));
+  else if (p) $('#head').replaceChildren(...[h('b', {}, p.name), tag(p), h('span', { 'data-label': p.id }, label(p)), p.notes && h('span', { class: 'memo' }, p.notes.replace(/\s+/g, ' '))].filter(Boolean));
   else $('#head').replaceChildren(h('span', {}, up ? `${up} ${plural(up, 'подключение активно', 'подключения активны', 'подключений активно')}` : 'Нет активных подключений'));
   const live = s?.phase === 'connected';
   $('#acts').replaceChildren(...[
@@ -160,39 +206,51 @@ function renderBar() {
     live && tool('type', 'Набрать текст из буфера обмена нажатиями клавиш (Ctrl+Alt+Insert)', () => act(page, 'paste')),
     live && tool('keys', 'Отправить Ctrl+Alt+Del', () => act(page, 'cad')),
     s && !full && (s.detached ? tool('pop', 'Вернуть в это окно', () => act(page, 'attach')) : tool('pop', 'Открыть в отдельном окне', () => act(page, 'detach'))),
+    live && screens.length > 1 && tool('screen', 'На другой монитор (Ctrl+Alt+Shift+← →)', () => toScreen(page)),
     p && s && tool('full', full ? 'Выйти из полного экрана (Ctrl+Alt+Enter)' : 'Во весь экран (Ctrl+Alt+Enter)', () => setFull(!full)),
     s && tool('off', 'Отключить', () => close(page)),
   ].filter(Boolean));
 }
 
 function renderHome() {
+  // Перерисовка оборвала бы перетаскивание.
+  if (renderHome.drag) return;
   if (!profiles.length) return $('#page').replaceChildren(h('div', { class: 'nothing' }, icon('desk'), h('h1', {}, 'Добавьте первый компьютер'),
     h('p', {}, 'Нужны адрес, логин и пароль. Если у вас уже есть файлы .rdp, их можно импортировать.'),
     h('div', {}, h('button', { class: 'primary', onclick: () => edit() }, 'Добавить подключение'), h('button', { onclick: importFiles }, 'Импорт .rdp'))));
   const up = [...sessions.values()].filter(s => s.phase === 'connected').length, list = matching();
   const card = p => {
-    const shot = sessions.has(p.id) && shots.get(p.id);
+    const shot = sessions.has(p.id) && shots.get(p.id), slim = settings.compact && !sessions.has(p.id), odd = !sessions.has(p.id) && doubt(p);
     const view = h('div', { class: `view ${shot ? 'has' : ''}` }, icon('desk'));
     if (shot) view.style.backgroundImage = `url(${shot})`;
-    return h('article', { class: `card ${look(sessions.get(p.id)) || (reach[p.id] ? 'up' : '')}`, title: !sessions.has(p.id) && reach[p.id] ? 'Сервер доступен' : null, 'data-hue': p.hue, tabindex: 0, onclick: () => select(p.id), onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) select(p.id); } }, view,
-      h('footer', {}, h('i', { class: 'dot' }), h('div', { class: 'txt' }, h('b', {}, p.name), h('span', { 'data-label': p.id }, label(p))),
+    return h('article', { class: `card ${slim ? 'slim' : ''} ${look(sessions.get(p.id)) || (reach[p.id] ? 'up' : '')}`, 'data-mark': p.mark || null, title: [!sessions.has(p.id) && reach[p.id] && 'Сервер доступен', p.notes].filter(Boolean).join('\n') || null, 'data-hue': p.hue, tabindex: 0, draggable: 'true', onclick: () => select(p.id), onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) select(p.id); },
+      ondragstart: e => { e.dataTransfer.setData('application/x-multirdp', p.id); e.dataTransfer.effectAllowed = 'move'; renderHome.drag = true; }, ondragend: e => { renderHome.drag = false; renderHome(); if (e.dataTransfer.dropEffect === 'none') dropOut(p.id); } }, ...(slim ? [] : [view]),
+      h('footer', {}, h('i', { class: 'dot' }), h('div', { class: 'txt' }, h('b', {}, p.name), h('span', { 'data-label': p.id }, label(p)), p.notes && h('span', { class: 'memo' }, p.notes.replace(/\s+/g, ' ')), odd && h('span', { class: 'odd', title: odd }, odd)), tag(p),
         tool('edit', 'Изменить', () => edit(p)), sessions.has(p.id) && tool('off', 'Отключить', () => close(p.id))));
   };
   // Поле поиска остаётся на месте, иначе каждое обновление сбивало бы набор.
   if (!$('#page .cards')) {
     query = '';
     $('#page').replaceChildren(
-      h('header', {}, h('div', {}, h('h1'), h('p', {}, 'Нажмите на компьютер, чтобы подключиться или вернуться к нему.')),
+      h('header', {}, h('div', {}, h('h1'), h('p', {}, screens.length > 1 ? 'Нажмите на компьютер, чтобы подключиться. Чтобы открыть его на другом мониторе, перетащите туда карточку.' : 'Нажмите на компьютер, чтобы подключиться или вернуться к нему.')),
         h('input', { type: 'search', placeholder: 'Найти или ввести адрес', title: 'Ctrl+F', 'aria-label': 'Найти или ввести адрес', autocomplete: 'off', spellcheck: 'false', oninput: e => { query = e.target.value.trim(); renderHome(); }, onkeydown: e => { if (e.key === 'Enter') quick(); if (e.key === 'Escape') { e.target.value = query = ''; renderHome(); } } }),
-        h('button', { class: 'primary', onclick: () => edit() }, 'Добавить')),
-      h('div', { class: 'cards' }));
+        h('span', { id: 'mode' }), h('button', { class: 'primary', onclick: () => edit() }, 'Добавить')),
+      h('div', { class: 'sets' }), h('div', { class: 'cards' }));
   }
-  $('#page h1').textContent = up ? `Открыто ${up} ${plural(up, 'рабочий стол', 'рабочих стола', 'рабочих столов')}` : 'Рабочие столы';
+  $('#page h1').textContent = up ? `${plural(up, 'Открыт', 'Открыто', 'Открыто')} ${up} ${plural(up, 'рабочий стол', 'рабочих стола', 'рабочих столов')}` : 'Рабочие столы';
+  $('#mode').replaceChildren(tool(settings.compact ? 'cards' : 'rows', settings.compact ? 'Показать все карточками' : 'Показать закрытые строками', () => { setting('compact', !settings.compact); renderHome(); }));
+  const places = s => { const n = new Set(s.items.map(i => i.screen)).size; return `${s.items.length} ${plural(s.items.length, 'сервер', 'сервера', 'серверов')}` + (n > 1 ? `, ${n} ${plural(n, 'монитор', 'монитора', 'мониторов')}` : ''); };
+  const chosen = sets.filter(s => !query || fits(query, [s.name, 'набор']));
+  $('#page .sets').replaceChildren(...(profiles.length < 2 ? [] : [
+    ...chosen.map(s => h('div', { class: 'set' }, h('button', { title: s.items.map(i => find(i.id)?.name).filter(Boolean).join('\n'), onclick: () => openSet(s) }, icon('set'), h('span', {}, h('b', {}, s.name), h('small', {}, places(s)))), tool('edit', `Изменить набор «${s.name}»`, () => editSet(s)))),
+    !query && h('button', { class: 'quiet new', title: 'Набор открывает несколько серверов одной кнопкой', onclick: () => editSet() }, icon('plus'), sets.length ? 'Набор' : 'Создать набор серверов')].filter(Boolean)));
+  // Открытые идут первыми: у них картинки, и строки не рвут сетку.
+  const lay = own => { const up = own.filter(p => !settings.compact || sessions.has(p.id)), down = own.filter(p => !up.includes(p)); return [...up.map(card), ...(up.length && down.length ? [h('i', { class: 'br' })] : []), ...down.map(card)]; };
   const title = (g, own) => h('div', { class: 'title' }, h('h2', {}, g.name), own.some(p => sessions.has(p.id)) && h('button', { class: 'quiet', onclick: () => closeGroup(g.id) }, 'Отключить все'), own.some(p => !sessions.has(p.id)) && h('button', { class: 'quiet', onclick: () => openGroup(g.id) }, 'Подключить все'), tool('edit', 'Изменить группу', () => editGroup(g)));
-  const grouped = groups.flatMap(g => { const own = list.filter(p => p.group === g.id); return own.length ? [title(g, own), ...own.map(card)] : []; });
-  $('#page .cards').replaceChildren(...list.filter(p => loose().includes(p)).map(card), ...grouped, ...(list.length ? [] : [h('div', { class: 'none' }, h('p', {}, `«${query}» нет в списке.`), isHost(query) && h('button', { class: 'primary', onclick: quick }, `Подключиться к ${query}`))]));
+  const grouped = groups.flatMap(g => { const own = list.filter(p => p.group === g.id); return own.length ? [title(g, own), ...lay(own)] : []; });
+  $('#page .cards').replaceChildren(...lay(list.filter(p => loose().includes(p))), ...grouped, ...(list.length ? [] : [h('div', { class: 'none' }, h('p', {}, `«${query}» нет в списке.`), isHost(query) && h('button', { class: 'primary', onclick: quick }, `Подключиться к ${query}`))]));
 }
-const matching = () => { const q = query.toLowerCase(); return profiles.filter(p => !q || [p.name, p.host, p.login, groups.find(g => g.id === p.group)?.name ?? ''].some(t => t.toLowerCase().includes(q))); };
+const matching = () => profiles.filter(p => !query || fits(query, [p.name, p.host, p.login, p.notes, groups.find(g => g.id === p.group)?.name]));
 const isHost = s => /^[^\s/\\]+$/.test(s) && /[.:]|^[a-z0-9-]{2,}$/i.test(s);
 /* Enter в поиске: первый найденный, а незнакомый адрес становится новым подключением. */
 async function quick() {
@@ -217,7 +275,7 @@ function startup() {
 }
 function renderSettings() {
   // Соседние сеансы обновляются постоянно, а набранное здесь пропасть не должно.
-  const key = JSON.stringify([profiles.map(p => [p.id, p.name, p.host, p.port, p.hue, p.group]), groups.map(g => [g.id, g.name, g.user, g.saved])]);
+  const key = JSON.stringify([profiles.map(p => [p.id, p.name, p.host, p.port, p.hue, p.group]), groups.map(g => [g.id, g.name, g.user, g.saved]), jumpReady]);
   if ($('#page .prefs') && renderSettings.key === key) return;
   renderSettings.key = key;
   const themes = h('div', { class: 'themes', role: 'radiogroup', 'aria-label': 'Тема' }, ...[['auto', 'Как в Windows'], ['light', 'Светлая'], ['dark', 'Тёмная']].map(([id, name]) =>
@@ -225,7 +283,7 @@ function renderSettings() {
       setting('theme', id); theme();
       for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-checked', String(b.dataset.id === id));
     } }, h('i', { class: `mini ${id}` }), name)));
-  const keys = [[['Ctrl', 'Alt', '1…9'], 'Подключение по номеру в списке'], [['Ctrl', 'Alt', '← →'], 'Соседнее открытое подключение'], [['Ctrl', 'Alt', 'Enter'], 'Во весь экран и обратно'], [['Ctrl', 'Alt', 'Home'], 'Обзор'], [['Ctrl', 'Alt', 'Insert'], 'Набрать текст из буфера обмена нажатиями клавиш'], [['Ctrl', 'Alt', 'End'], 'Ctrl+Alt+Del на удалённом компьютере']];
+  const keys = [[['Ctrl', 'Alt', 'M'], 'Быстрый переход, из любой программы'], [['Ctrl', 'Alt', '1…9'], 'Подключение по номеру в списке'], [['Ctrl', 'Alt', '← →'], 'Соседнее открытое подключение'], [['Ctrl', 'Alt', 'Enter'], 'Во весь экран и обратно'], [['Ctrl', 'Alt', 'Shift', '← →'], 'Перенести стол на соседний монитор'], [['Ctrl', 'Alt', 'Home'], 'Обзор'], [['Ctrl', 'Alt', 'Insert'], 'Набрать текст из буфера обмена нажатиями клавиш'], [['Ctrl', 'Alt', 'End'], 'Ctrl+Alt+Del на удалённом компьютере']];
   $('#page').replaceChildren(h('div', { class: 'about prefs' },
     h('h1', {}, 'Настройки'),
     h('section', {}, h('h2', {}, 'Логины и пароли'), h('p', { class: 'lead' }, 'С ними программа входит сама. Если сервер требует вводить пароль вручную, они появятся в подсказке рядом с окном Windows. Пароли хранит диспетчер учётных данных Windows.'),
@@ -235,6 +293,8 @@ function renderSettings() {
     h('section', {}, h('h2', {}, 'Работа'),
       toggle('restore', 'Открывать прошлые подключения при запуске'),
       toggle('grab_keys', 'Передавать Alt+Tab и клавишу Win на удалённый компьютер', 'Действует со следующего подключения'),
+      toggle('compact', 'Компактный обзор', 'Картинки только у открытых столов, остальные строками'),
+      toggle('notify', 'Сообщать об обрыве связи', 'Уведомлением Windows, когда программа не на виду'),
       toggle('probe', 'Проверять, доступны ли серверы', 'Раз в 2 минуты, пока видно окно или виджет'),
       toggle('auto_update', 'Обновлять программу автоматически', 'Ставит новую версию, когда окно свёрнуто и ничего не открыто')),
     h('section', {}, h('h2', {}, 'Трей и запуск'), startup(),
@@ -244,9 +304,9 @@ function renderSettings() {
       toggle('widget_tiles', 'Картинки рабочих столов', 'Вместо простого списка, для открытых подключений'),
       toggle('widget_open_only', 'Только открытые подключения'),
       toggle('widget_top', 'Поверх других окон', 'Над окном во весь экран виджет прячется')),
-    h('section', {}, h('h2', {}, 'Горячие клавиши'), toggle('hotkeys', 'Включить', 'Работают, пока открыто окно программы или рабочий стол'),
+    h('section', {}, h('h2', {}, 'Горячие клавиши'), toggle('jump', 'Быстрый переход по Ctrl+Alt+M', jumpReady ? 'Окошко поиска поверх любой программы: пара букв и Enter' : 'Сейчас эти клавиши занимает другая программа'), toggle('hotkeys', 'Остальные клавиши', 'Работают, пока открыто окно программы или рабочий стол'),
       h('dl', { class: 'keys' }, ...keys.flatMap(([k, what]) => [h('dt', {}, ...k.map(x => h('kbd', {}, x))), h('dd', {}, what)]))),
-    h('section', {}, h('h2', {}, 'Копия настроек'), h('p', { class: 'lead' }, 'Подключения, группы и настройки в одном файле, чтобы перенести их на другой компьютер. Паролей в файле нет, их нужно будет ввести заново.'),
+    h('section', {}, h('h2', {}, 'Копия настроек'), h('p', { class: 'lead' }, 'Подключения, группы, наборы и настройки в одном файле, чтобы перенести их на другой компьютер. Паролей в файле нет, их нужно будет ввести заново.'),
       h('div', { class: 'row' }, h('button', { onclick: exportSettings }, 'Сохранить в файл'), h('button', { onclick: importSettings }, 'Загрузить из файла')))));
 }
 async function exportSettings() { if (await call('export_settings')) toast('Копия настроек сохранена'); }
@@ -355,7 +415,7 @@ function renderStage() {
     const back = h('div', { class: 'back' });
     if (shots.get(p.id)) back.style.backgroundImage = `url(${shots.get(p.id)})`;
     return h('section', { class: `cell ${look(s)} ${live ? '' : 'off'} ${p.id === page ? 'sel' : ''}`, 'data-hue': p.hue },
-      h('header', { onclick: () => select(p.id), ondblclick: () => setTiles(false) }, h('i', { class: 'dot' }), h('b', {}, p.name), tool('x', 'Отключить', () => close(p.id))),
+      h('header', { onclick: () => select(p.id), ondblclick: () => setTiles(false) }, h('i', { class: 'dot' }), h('b', {}, p.name), tag(p), tool('x', 'Отключить', () => close(p.id))),
       h('div', { class: 'desk', 'data-desk': p.id }, back, live ? null : message(p, s)));
   }));
   stage.querySelector('[data-focus]')?.focus();
@@ -364,12 +424,12 @@ const shown = () => { const open = opened().filter(p => p.id === page || !sessio
 const stageKey = () => shown().map(p => p.id + sessions.get(p.id)?.phase + sessions.get(p.id)?.vpn + sessions.get(p.id)?.detached + (p.id === page)).join();
 
 function message(p, s) {
-  const say = (...kids) => h('div', { class: 'say' }, ...kids.filter(Boolean)), row = (...kids) => h('div', { class: 'row' }, ...kids);
+  const say = (...kids) => h('div', { class: 'say' }, ...kids.filter(Boolean)), row = (...kids) => h('div', { class: 'row' }, ...kids.filter(Boolean));
   const again = (text, main = true) => h('button', { class: main ? 'primary' : '', onclick: () => act(p.id, 'retry') }, text), stop = h('button', { class: 'quiet', onclick: () => close(p.id) }, 'Отключить');
   const thin = !p.slow && !s?.vpn && h('button', { class: 'quiet', title: 'Меньше трафика и терпеливее к задержкам', onclick: () => thrifty(p) }, 'Сеть медленная');
   const vpn = s?.vpn && h('p', { class: 'tip' }, s.vpn === 'off' ? 'Похоже, VPN не включён: раньше этот сервер открывался через него. Как только он включится, программа подключится сама.' : 'Возможно, нужен VPN: адрес похож на внутренний, а путь к нему идёт через обычный интернет.');
   if (!s) return say(h('h2', {}, p.name), h('p', {}, label(p)), row(h('button', { class: 'primary', onclick: () => open(p.id) }, 'Подключиться')));
-  if (s.detached) return say(h('h2', {}, 'Открыт в отдельном окне'), row(h('button', { class: 'primary', onclick: () => act(p.id, 'focus') }, 'Показать окно'), h('button', { class: 'quiet', onclick: () => act(p.id, 'attach') }, 'Вернуть сюда')));
+  if (s.detached) return say(h('h2', {}, 'Открыт в отдельном окне'), row(h('button', { class: 'primary', onclick: () => act(p.id, 'focus') }, 'Показать окно'), screens.length > 1 && h('button', { onclick: () => toScreen(p.id) }, 'На другой монитор'), h('button', { class: 'quiet', onclick: () => act(p.id, 'attach') }, 'Вернуть сюда')));
   if (s.phase === 'connecting') return say(h('div', { class: 'ring' }), h('h2', {}, s.attempt ? 'Переподключение…' : 'Подключение…'), vpn, h('p', {}, s.note || (p.slow ? `${p.host}. На медленной сети это может занять минуту.` : p.host)), row(...[vpn && hasVpn && h('button', { class: 'primary', onclick: () => call('open_vpn') }, 'Открыть MultiVPN'), thin, stop].filter(Boolean)));
   if (s.phase === 'waiting') return say(h('div', { class: 'ring' }), h('h2', {}, s.note), vpn, h('p', { 'data-wait': p.id }, wait(s)), row(...[s.vpn && hasVpn && h('button', { class: 'primary', onclick: () => call('open_vpn') }, 'Открыть MultiVPN'), again('Подключиться сейчас', !(s.vpn && hasVpn)), thin, stop].filter(Boolean)));
   if (s.phase === 'password') {
@@ -440,6 +500,31 @@ function editGroup(g) {
   $('#ungroup').onclick = () => ask(`Удалить группу «${g.name}»?`, 'Подключения останутся в списке.' + (g.user ? ' Общий логин и пароль будут удалены, у подключений без своего логина его придётся ввести.' : ''), async () => { d.close(); await call('remove_group', { id: g.id }); reload(); });
   dialog(d); f.name.focus();
 }
+/* Окно набора. Новый сразу предлагает то, что открыто сейчас, и на тех же мониторах. */
+async function editSet(s) {
+  screens = await invoke('screens');
+  const d = $('#set'), f = d.querySelector('form'), wrong = d.querySelector('.wrong');
+  d.querySelector('h2').textContent = s ? 'Изменить набор' : 'Новый набор';
+  wrong.hidden = true; $('#unset').hidden = !s; f.title.value = s?.name ?? '';
+  const was = new Map(s ? s.items.map(i => [i.id, i.screen]) : opened().map(p => [p.id, sessions.get(p.id).detached ? spots[p.id]?.screen ?? '' : '']));
+  const rows = profiles.map(p => {
+    const on = h('input', { type: 'checkbox' }), at = was.get(p.id) ?? ''; on.checked = was.has(p.id);
+    const where = h('select', { 'aria-label': `Где открыть «${p.name}»`, disabled: p.multimon }, ...(p.multimon ? [h('option', { value: '' }, 'На всех мониторах')] : [
+      h('option', { value: '' }, 'В окне программы'), ...screens.map((x, i) => h('option', { value: x.name }, `Монитор ${i + 1}, ${x.w}×${x.h}${x.here ? ' (этот)' : ''}`)), at && !screens.some(x => x.name === at) && h('option', { value: at }, 'Отключённый монитор')].filter(Boolean)));
+    where.value = p.multimon ? '' : at;
+    const sync = () => { where.hidden = !on.checked; }; on.onchange = sync; sync();
+    return { id: p.id, on, where, row: h('div', { class: 'pick' }, h('label', { class: 'check' }, on, h('span', {}, p.name), tag(p)), where) };
+  });
+  $('#picks').replaceChildren(...rows.map(r => r.row));
+  f.onsubmit = async e => {
+    e.preventDefault();
+    const items = rows.filter(r => r.on.checked).map(r => ({ id: r.id, screen: r.where.value }));
+    try { await invoke('save_set', { set: { id: s?.id ?? '', name: f.title.value, items } }); await reload(); d.close(); }
+    catch (err) { wrong.textContent = String(err); wrong.hidden = false; }
+  };
+  $('#unset').onclick = () => ask(`Удалить набор «${s.name}»?`, 'Сами подключения останутся.', async () => { d.close(); await call('remove_set', { id: s.id }); reload(); });
+  dialog(d); f.title.focus();
+}
 function ask(title, text, yes, button = 'Удалить') {
   const c = $('#confirm'); c.querySelector('[value=yes]').textContent = button;
   c.querySelector('h2').textContent = title; c.querySelector('.sub').textContent = text;
@@ -448,7 +533,7 @@ function ask(title, text, yes, button = 'Удалить') {
 }
 
 let editing;
-const blank = () => ({ id: '', host: '', port: 3389, name: '', user: '', gateway: '', hue: profiles.length % 6, clipboard: true, drives: false, printers: false, audio: 'local', verify: 'ask', admin: false, autostart: false, slow: false, group: '', multimon: false, prompt: false });
+const blank = () => ({ id: '', host: '', port: 3389, name: '', user: '', gateway: '', hue: profiles.length % 6, clipboard: true, drives: false, printers: false, audio: 'local', verify: 'ask', admin: false, autostart: false, slow: false, group: '', multimon: false, prompt: false, mark: '', notes: '' });
 function edit(p) {
   editing = p ?? blank();
   const d = $('#edit'), f = d.querySelector('form');
@@ -458,9 +543,16 @@ function edit(p) {
   f.group.value = groups.find(g => g.id === editing.group)?.name ?? '';
   $('#groups').replaceChildren(...groups.map(g => h('option', { value: g.name })));
   f.password.value = ''; f.password.placeholder = p?.inherits ? 'Из группы' : p?.saved ? 'Сохранён, можно не вводить' : 'Можно ввести позже';
-  hues(editing.hue);
+  hues(editing.hue); twin();
   dialog(d); f.host.focus();
 }
+/* Предупреждает о таком же адресе прямо во время набора. */
+function twin() {
+  const f = $('#edit form'), [, host, port] = f.host.value.trim().match(/^([^:]+):(\d+)$/) ?? [null, f.host.value.trim(), f.port.value];
+  const text = host && doubt({ id: editing.id, name: f.name.value.trim(), host, port: Number(port || 3389), user: f.user.value.trim() || groups.find(g => g.name.toLowerCase() === f.group.value.trim().toLowerCase())?.user || '' });
+  $('#same').textContent = text; $('#same').hidden = !text;
+}
+$('#edit form').oninput = twin;
 function hues(on) {
   edit.hue = on;
   $('#hues').replaceChildren(...[0, 1, 2, 3, 4, 5].map(i => h('button', { type: 'button', role: 'radio', 'data-hue': i, 'aria-checked': String(i === on), 'aria-label': `Цвет ${i + 1}`, onclick: () => hues(i) })));
@@ -505,7 +597,7 @@ function theme() { document.documentElement.dataset.theme = settings.theme === '
 light.onchange = theme;
 async function reload() {
   const s = await invoke('snapshot');
-  profiles = s.profiles; groups = s.groups; settings = s.settings; version = s.version;
+  profiles = s.profiles; groups = s.groups; sets = s.sets; spots = s.spots; jumpReady = s.jump_ready; settings = s.settings; version = s.version;
   theme(); render();
   return s;
 }
@@ -516,7 +608,7 @@ $('#fold').onclick = () => { settings.rail = !settings.rail; saveSettings(); ren
 $('#tray').onclick = () => invoke('hide');
 $('#min').onclick = () => win.minimize(); $('#max').onclick = () => win.toggleMaximize(); $('#close').onclick = () => win.close();
 new ResizeObserver(sync).observe($('#stage')); new ResizeObserver(sync).observe(document.body);
-addEventListener('contextmenu', e => { if (!e.target.closest('input')) e.preventDefault(); });
+addEventListener('contextmenu', e => { if (!e.target.closest('input, textarea')) e.preventDefault(); });
 addEventListener('keydown', e => { if (e.key === 'F5' || e.ctrlKey && e.key === 'r') e.preventDefault(); if (e.ctrlKey && e.code === 'KeyF') { e.preventDefault(); $('#page > header input')?.focus(); } });
 
 /* Каждую секунду меняются только подписи, без перерисовки. */
@@ -554,10 +646,12 @@ function hotkey(id) {
   await listen('active', ({ payload }) => { if (page && page !== payload && find(payload)) { page = payload; render(); } });
   await listen('update', ({ payload }) => { if (update.found?.version !== payload.version) toast(`Вышла версия ${payload.version}. Установить можно в разделе «О программе».`); update.found = payload; redraw(); });
   await listen('update-progress', ({ payload }) => { update.percent = payload; redraw(); });
+  await listen('screens', async () => { screens = await invoke('screens'); render(); });
   await listen('learned', reload);
   await listen('journal', () => { if (view === 'journal' && !page) renderJournal(); });
   await listen('notice', ({ payload }) => toast(payload, true));
   await listen('go', ({ payload }) => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); if (find(payload)) select(payload); });
+  await listen('open-set', ({ payload }) => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); const s = sets.find(s => s.id === payload); if (s) openSet(s); });
   await listen('open-group', ({ payload }) => openGroup(payload));
   await listen('close', ({ payload }) => close(payload));
   await listen('off', () => $('#off').click());
@@ -565,7 +659,7 @@ function hotkey(id) {
   await listen('settings', ({ payload }) => { settings = payload; theme(); for (const e of document.querySelectorAll('[data-set]')) e.checked = settings[e.dataset.set]; });
   await listen('hotkey', ({ payload }) => hotkey(payload));
   await listen('reveal', ({ payload }) => { document.body.classList.toggle('reveal', payload && full); renderBar(); sync(); });
-  reach = await invoke('reach'); hasVpn = await invoke('has_vpn');
+  reach = await invoke('reach'); hasVpn = await invoke('has_vpn'); screens = await invoke('screens');
   const s = await reload();
   await invoke('ready');
   const start = profiles.filter(p => p.autostart || settings.restore && s.open.includes(p.id));

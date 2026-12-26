@@ -4,13 +4,15 @@
 <meta charset="utf-8">
 <title>MultiRDP: панель</title>
 <link rel="stylesheet" href="style.css">
+<script src="find.js" defer></script>
 <script src="bar.js" defer></script>
 </head>
 <body class="topbar">
-<b></b>
+<b></b><i class="tag" hidden></i>
 <button class="quiet" data-do="window" title="Ctrl+Alt+Enter">В окно</button>
 <button class="quiet" data-do="attach">В программу</button>
 <button class="quiet" data-do="paste" title="Набирает текст из буфера обмена нажатиями клавиш (Ctrl+Alt+Insert)">Вставить текст</button>
+<button class="quiet" data-do="screen" title="Ctrl+Alt+Shift+← →">На другой монитор</button>
 <button class="quiet" data-do="min">Свернуть</button>
 <button class="danger ghost" data-do="close">Отключить</button>
 </body>
