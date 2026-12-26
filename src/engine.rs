@@ -1,7 +1,7 @@
 //! Сеансы: их окна, состояние и переподключение. Всё, кроме `post`, работает в главном потоке.
 use crate::control::{Control, Event, Options};
 use crate::{bar, hint, input, tray};
-use multirdp_core::{policy, policy::Verdict, profiles::Profile};
+use multirdp_core::{domain, policy, policy::Verdict, profiles::{Profile, Store}};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
@@ -9,7 +9,7 @@ use std::net::{TcpStream, ToSocketAddrs};
 use std::rc::Rc;
 use std::sync::{atomic::{AtomicBool, AtomicIsize, Ordering}, Mutex};
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::*;
@@ -75,6 +75,8 @@ pub enum Msg {
     Rdp(String, u32, Event),
     Probe(String, u32, bool),
     Dead(String, u32),
+    /// Домен, который назвал сервер.
+    Domain(String, u32, Option<String>),
     NetChanged,
     /// Разослать состояние ещё раз: открылось новое окно.
     Refresh,
@@ -153,6 +155,8 @@ struct Session {
     prompt: Cell<bool>,
     /// Ждёт, пока закроется окно Windows с паролем для другого сервера.
     queued: Cell<bool>,
+    /// Домен сервера, с которым пробуем логин без домена.
+    domain: RefCell<Option<String>>,
     /// Когда окно Windows с паролем видели в последний раз.
     dialog_at: Cell<Instant>,
     park: HWND,
@@ -418,6 +422,7 @@ impl Session {
             asked: Cell::new(false),
             prompt: Cell::new(false),
             queued: Cell::new(false),
+            domain: RefCell::new(None),
             dialog_at: Cell::new(Instant::now()),
             park: e.park,
             multi: Cell::new(false),
@@ -545,7 +550,10 @@ impl Session {
             .and_then(|c| {
                 let c = Rc::new(c);
                 *self.control.borrow_mut() = Some(c.clone());
-                let (profile, password) = (self.profile.borrow().clone(), self.password.borrow().clone());
+                let (mut profile, password) = (self.profile.borrow().clone(), self.password.borrow().clone());
+                if let Some(user) = self.full_user() {
+                    profile.user = user;
+                }
                 if self.prompt.get() {
                     tray::show_if_hidden(&e.app);
                 }
@@ -574,6 +582,27 @@ impl Session {
         }
     }
 
+    /// Логин вместе с доменом сервера, если его пришлось узнавать.
+    fn full_user(&self) -> Option<String> {
+        self.domain.borrow().as_ref().map(|d| format!("{d}\\{}", self.profile.borrow().user))
+    }
+
+    /// Вход с доменом сервера удался: запоминаем полный логин, чтобы дальше входить сразу.
+    fn keep_domain(&self, e: &Engine) {
+        let Some(full) = self.full_user() else { return };
+        let short = self.profile.borrow().user.clone();
+        let db = e.app.state::<Mutex<Store>>();
+        let mut db = db.lock().unwrap();
+        // Общий логин группы не трогаем: у других её серверов домен может быть свой.
+        let Some(p) = db.data.profiles.iter_mut().find(|p| p.id == self.id && p.user == short) else { return };
+        p.user = full.clone();
+        let _ = db.save();
+        drop(db);
+        self.profile.borrow_mut().user = full;
+        *self.domain.borrow_mut() = None;
+        let _ = e.app.emit("profiles", ());
+    }
+
     fn retry_later(&self, e: &Engine, note: &str) {
         self.drop_control();
         let wait = policy::delay(self.attempt.get());
@@ -586,6 +615,7 @@ impl Session {
             Event::Connected => {
                 hint::hide(&e.app, &self.id);
                 self.was_up.set(true);
+                self.keep_domain(e);
                 self.set(e, Phase::Connected { since: Instant::now() }, "");
                 self.guard_at.set(Instant::now() + Duration::from_secs(30));
                 if *e.active.borrow() == self.id && e.front.get() {
@@ -625,7 +655,14 @@ impl Session {
                     }
                     Verdict::Password => {
                         self.drop_control();
-                        self.set(e, Phase::Password, "Сервер не принял логин или пароль");
+                        if self.profile.borrow().bare_login() && self.domain.borrow().is_none() {
+                            // Windows дополнила логин по-своему. Пробуем ещё раз с доменом сервера.
+                            self.set(e, Phase::Probing, "");
+                            let (id, gen, target) = (self.id.clone(), self.gen.get(), self.profile.borrow().probe_target());
+                            std::thread::spawn(move || post(Msg::Domain(id, gen, domain::ask(&target.0, target.1))));
+                            return;
+                        }
+                        self.refused(e);
                     }
                     Verdict::Prompt if !self.prompt.replace(true) => self.probe(e),
                     Verdict::Prompt => {
@@ -644,6 +681,14 @@ impl Session {
                 }
             }
         }
+    }
+
+    fn refused(&self, e: &Engine) {
+        let note = match self.full_user() {
+            Some(user) => format!("Сервер не принял логин или пароль. Последняя попытка была с логином {user}"),
+            None => "Сервер не принял логин или пароль".into(),
+        };
+        self.set(e, Phase::Password, &note);
     }
 
     fn focus(&self) {
@@ -852,6 +897,9 @@ impl Engine {
             Msg::Open { profile, password, grab_keys } => {
                 let s = match self.find(&profile.id) {
                     Some(s) => {
+                        if s.profile.borrow().user != profile.user || s.profile.borrow().host != profile.host {
+                            *s.domain.borrow_mut() = None;
+                        }
                         *s.profile.borrow_mut() = profile;
                         if let Some(p) = password.clone() {
                             *s.password.borrow_mut() = p;
@@ -978,6 +1026,17 @@ impl Engine {
             Msg::Dead(id, gen) => {
                 if let Some(s) = self.find(&id).filter(|s| s.gen.get() == gen && s.connected()) {
                     s.retry_later(self, "Связь прервалась");
+                }
+            }
+            Msg::Domain(id, gen, found) => {
+                if let Some(s) = self.find(&id).filter(|s| s.gen.get() == gen) {
+                    let known = found.is_some();
+                    *s.domain.borrow_mut() = found;
+                    if known {
+                        s.connect(self);
+                    } else {
+                        s.refused(self);
+                    }
                 }
             }
             Msg::NetChanged => {

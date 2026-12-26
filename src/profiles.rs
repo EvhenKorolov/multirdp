@@ -95,6 +95,11 @@ impl Profile {
         self.user.split_once('\\').unwrap_or(("", &self.user))
     }
 
+    /// Логин без домена, который можно дополнить доменом самого сервера.
+    pub fn bare_login(&self) -> bool {
+        !self.user.is_empty() && !self.user.contains(['\\', '@']) && self.gateway.is_empty()
+    }
+
     /// Куда стучаться, чтобы понять, есть ли связь.
     pub fn probe_target(&self) -> (String, u16) {
         if self.gateway.is_empty() {
@@ -319,6 +324,11 @@ mod tests {
         assert_eq!(p.login(), ("CORP", "ivan"));
         p.user = "ivan@corp.ua".into();
         assert_eq!(p.login(), ("", "ivan@corp.ua"));
+        assert!(!p.bare_login());
+        p.user = "ivan".into();
+        assert!(p.bare_login());
+        p.user = r".\ivan".into();
+        assert!(!p.bare_login());
         assert_eq!(p.probe_target(), ("srv".into(), 3389));
         p.gateway = "gw.corp.ua".into();
         assert_eq!(p.probe_target(), ("gw.corp.ua".into(), 443));
