@@ -87,6 +87,8 @@ pub enum Msg {
     Hotkeys(bool),
     /// Клавиши быстрого перехода.
     Jump(bool),
+    /// Панель стола во весь экран закреплена.
+    Pin(bool),
     /// Название и метку поменяли: id, название, метка.
     Look(String, String, String),
     Rdp(String, u32, Event),
@@ -201,6 +203,9 @@ struct Session {
     /// Своё окно, если сеанс вынесен из главного.
     window: Cell<Option<HWND>>,
     restore: Cell<Option<WINDOWPLACEMENT>>,
+    /// Где сейчас панель у верхнего края и до какого времени показывать её без наведения.
+    bar: Cell<Option<RECT>>,
+    bar_until: Cell<Option<Instant>>,
     size: Cell<(i32, i32)>,
     resize_at: Cell<Option<Instant>>,
     shot_at: Cell<Instant>,
@@ -254,9 +259,8 @@ struct Engine {
     registered: Cell<bool>,
     dirty: Cell<bool>,
     busy: Cell<bool>,
-    /// Где сейчас панель у верхнего края и до какого времени показывать её без наведения.
-    bar: Cell<Option<RECT>>,
-    bar_until: Cell<Option<Instant>>,
+    /// Панели столов во весь экран закреплены.
+    pin: Cell<bool>,
     typing: RefCell<Option<Typing>>,
 }
 
@@ -328,8 +332,7 @@ pub fn start(app: AppHandle, main: HWND, hotkeys: bool) -> Result<()> {
             registered: Cell::new(false),
             dirty: Cell::new(false),
             busy: Cell::new(false),
-            bar: Cell::new(None),
-            bar_until: Cell::new(None),
+            pin: Cell::new(false),
             typing: RefCell::new(None),
         };
         ENGINE.with(|e| *e.borrow_mut() = Some(Rc::new(engine)));
@@ -438,7 +441,7 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
     match msg {
         WM_SIZE => {
             if wp.0 as u32 != SIZE_MINIMIZED {
-                s.place(&e, Rect { x: 0, y: 0, w: (lp.0 & 0xffff) as i32, h: (lp.0 >> 16 & 0xffff) as i32 });
+                s.lay(&e);
             }
             let _ = InvalidateRect(Some(hwnd), None, true);
             LRESULT(0)
@@ -537,6 +540,8 @@ impl Session {
             seen: Cell::new((0, 0)),
             window: Cell::new(None),
             restore: Cell::new(None),
+            bar: Cell::new(None),
+            bar_until: Cell::new(None),
             size: Cell::new((0, 0)),
             resize_at: Cell::new(None),
             shot_at: Cell::new(Instant::now()),
@@ -847,6 +852,16 @@ impl Session {
         self.show(e);
     }
 
+    /// Место стола в своём окне. Закреплённая панель стол не закрывает, а занимает строку над ним.
+    fn lay(&self, e: &Engine) {
+        let Some(window) = self.window.get() else { return };
+        let mut r = RECT::default();
+        let _ = unsafe { GetClientRect(window, &mut r) };
+        let pinned = e.pin.get() && self.restore.get().is_some() && !self.multi.get();
+        let top = if pinned { bar::HEIGHT * unsafe { GetDpiForWindow(window) } as i32 / 96 } else { 0 };
+        self.place(e, Rect { x: 0, y: top, w: r.right, h: r.bottom - top });
+    }
+
     /// Приводит видимость и положение окна к текущему состоянию.
     fn show(&self, e: &Engine) {
         let visible = self.connected() && self.rect.get().is_some_and(|r| r.w > 0 && r.h > 0);
@@ -980,8 +995,8 @@ impl Session {
                 self.restore.set(Some(place));
                 let r = screen.rect();
                 let _ = SetWindowPos(window, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER);
-                e.bar.set(None);
-                e.bar_until.set(Some(Instant::now() + Duration::from_secs(4)));
+                self.bar.set(None);
+                self.bar_until.set(Some(Instant::now() + Duration::from_secs(4)));
             } else {
                 let _ = GetWindowPlacement(window, &mut place);
                 let wide = place.showCmd == SW_SHOWMAXIMIZED.0 as u32;
@@ -1021,12 +1036,10 @@ impl Session {
             self.window.set(Some(window));
             self.caption();
             let _ = SetParent(self.host, Some(window));
-            let mut r = RECT::default();
-            let _ = GetClientRect(window, &mut r);
-            self.place(e, Rect { x: 0, y: 0, w: r.right, h: r.bottom });
+            self.lay(e);
             let _ = ShowWindow(window, if focus { SW_SHOW } else { SW_SHOWNOACTIVATE });
         }
-        bar::prepare(&e.app);
+        bar::prepare(&e.app, &self.id);
         e.dirty.set(true);
     }
 
@@ -1044,6 +1057,8 @@ impl Session {
 
     fn attach(&self, e: &Engine) {
         if let Some(window) = self.window.take() {
+            bar::release(&e.app, &self.id);
+            self.bar.set(None);
             self.rect.set(None);
             self.show(e);
             unsafe {
@@ -1070,7 +1085,7 @@ impl Session {
                 let _ = GetWindowPlacement(window, &mut now);
                 self.restore.set(Some(now));
                 // Сразу показываем панель: иначе непонятно, как отсюда выйти.
-                e.bar_until.set(Some(Instant::now() + Duration::from_secs(4)));
+                self.bar_until.set(Some(Instant::now() + Duration::from_secs(4)));
                 let r = if self.multi.get() {
                     let d = desktop();
                     RECT { left: d.x, top: d.y, right: d.x + d.w, bottom: d.y + d.h }
@@ -1083,6 +1098,7 @@ impl Session {
                 );
             }
         }
+        self.lay(e);
     }
 
     fn status(&self) -> Status {
@@ -1204,6 +1220,7 @@ impl Engine {
                     hint::hide(&self.app, &id);
                     self.sessions.borrow_mut().retain(|x| x.id != id);
                     SHOTS.lock().unwrap().get_or_insert_default().remove(&id);
+                    bar::remove(&self.app, &id);
                     let _ = unsafe { DestroyWindow(s.strip) };
                     let _ = unsafe { DestroyWindow(s.host) };
                     self.dirty.set(true);
@@ -1237,6 +1254,7 @@ impl Engine {
                     if let Some(window) = s.window.get().filter(|_| s.restore.get().is_some() && !s.multi.get()) {
                         let r = monitor(window);
                         let _ = unsafe { SetWindowPos(window, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE) };
+                        s.bar.set(None);
                     }
                 }
                 let _ = self.app.emit("screens", ());
@@ -1250,6 +1268,17 @@ impl Engine {
                     jump::prepare(&self.app);
                 }
             },
+            Msg::Pin(on) => {
+                if self.pin.replace(on) != on {
+                    for s in self.all() {
+                        // Ширина панели другая: показываем её заново.
+                        if s.bar.take().is_some() {
+                            bar::hide(&self.app, &s.id);
+                        }
+                        s.lay(self);
+                    }
+                }
+            }
             Msg::Look(id, name, mark) => {
                 if let Some(s) = self.find(&id) {
                     let mut p = s.profile.borrow_mut();
@@ -1261,7 +1290,11 @@ impl Engine {
             }
             Msg::Attach(id) => {
                 if let Some(s) = self.find(&id) {
+                    let was = s.window.get().is_some();
                     s.attach(self);
+                    if was {
+                        let _ = self.app.emit("attached", &id);
+                    }
                     // Вернули в главное окно: в следующий раз откроется тоже в нём.
                     s.learn(self, |d| drop(d.spots.remove(&id)));
                 }
@@ -1523,7 +1556,8 @@ impl Engine {
             self.register(any && self.hotkeys.get());
         }
         if ours && !self.front.get() && self.want_focus.get() {
-            if let Some(s) = self.find(&self.active.borrow()) {
+            // Вынесенный стол не трогаем: он перехватил бы окно, в которое только что перешли.
+            if let Some(s) = self.find(&self.active.borrow()).filter(|s| s.window.get().is_none()) {
                 s.focus();
             }
         }
@@ -1578,32 +1612,36 @@ impl Engine {
     /// То же для вынесенного окна во весь экран: своя панель поверх него.
     fn track_bar(&self) {
         let top = unsafe { GetForegroundWindow() };
-        let full = self.all().into_iter().find(|s| s.window.get() == Some(top) && s.restore.get().is_some());
-        let Some(s) = full else {
-            if self.bar.take().is_some() {
-                bar::hide(&self.app);
-            }
-            return;
-        };
         let mut p = POINT::default();
         let _ = unsafe { GetCursorPos(&mut p) };
-        let started = self.bar_until.get().is_some_and(|t| Instant::now() < t);
-        match self.bar.get() {
-            Some(r) => {
-                let near = p.x >= r.left - 20 && p.x < r.right + 20 && p.y < r.bottom + 8;
-                if !near && !started {
-                    self.bar.set(None);
-                    bar::hide(&self.app);
+        for s in self.all() {
+            let full = s.window.get().filter(|&w| s.restore.get().is_some() && !unsafe { IsIconic(w) }.as_bool());
+            let Some(window) = full else {
+                if s.bar.take().is_some() {
+                    bar::hide(&self.app, &s.id);
                 }
-            }
-            None => {
-                let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-                let _ = unsafe { GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info) };
-                // Стол на одном мониторе: панель нужна на нём, а не там, где сейчас мышь.
-                let screen = if s.multi.get() { info.rcMonitor } else { monitor(top) };
-                let middle = (screen.left + screen.right) / 2;
-                if started || p.y >= screen.top && p.y < screen.top + 2 && (p.x - middle).abs() < (screen.right - screen.left) / 4 {
-                    self.bar.set(bar::show(&self.app, screen, &s.id, &s.profile.borrow().name, &s.profile.borrow().mark));
+                continue;
+            };
+            let keep = self.pin.get() || top == window && s.bar_until.get().is_some_and(|t| Instant::now() < t);
+            match s.bar.get() {
+                Some(r) => {
+                    let near = top == window && p.x >= r.left - 20 && p.x < r.right + 20 && p.y >= r.top && p.y < r.bottom + 8;
+                    if !near && !keep {
+                        s.bar.set(None);
+                        bar::hide(&self.app, &s.id);
+                    }
+                }
+                None => {
+                    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let _ = unsafe { GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info) };
+                    // Стол на одном мониторе: панель нужна на нём, а не там, где сейчас мышь.
+                    let screen = if s.multi.get() { info.rcMonitor } else { monitor(window) };
+                    let middle = (screen.left + screen.right) / 2;
+                    let edge = p.y >= screen.top && p.y < screen.top + 2 && (p.x - middle).abs() < (screen.right - screen.left) / 4;
+                    if keep || top == window && edge {
+                        s.bar.set(bar::show(&self.app, &s.id, window, screen, self.pin.get() && !s.multi.get()));
+                        s.lay(self);
+                    }
                 }
             }
         }
@@ -1648,7 +1686,9 @@ impl Engine {
         } else if top != self.main {
             let _ = unsafe { SetForegroundWindow(self.main) };
         }
-        let _ = self.app.emit("hotkey", id);
+        // Чей стол был впереди: от него считаются соседние.
+        let from = self.all().iter().find(|s| s.window.get() == Some(top)).map(|s| s.id.clone());
+        let _ = self.app.emit("hotkey", (id, from));
     }
 }
 

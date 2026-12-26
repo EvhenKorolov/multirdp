@@ -9,7 +9,7 @@ const sessions = new Map(), shots = new Map();
 const ICONS = {
   all: 'M5 5l7 7-7 7M12 5l7 7-7 7', fold: 'M6 9l6 6 6-6', home: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z', desk: 'M3 5h18v11H3zM9 20h6M12 16v4', edit: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3',
   tiles: 'M4 5h7v14H4zM13 5h7v6h-7zM13 13h7v6h-7z', pop: 'M13 5h6v6M19 5l-8 8M17 14v5H5V7h5', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
-  plus: 'M12 5v14M5 12h14', set: 'M8 4h12v9H8zM4 9v11h12v-3', rows: 'M4 7h16M4 12h16M4 17h16', cards: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z',
+  star: 'M12 4l2.500 5.100 5.500.8-4 3.900.9 5.500-4.900-2.600-4.900 2.600.9-5.500-4-3.900 5.500-.8z', pin: 'M9 4h6l-1 6 3 3H7l3-3zM12 13v7', plus: 'M12 5v14M5 12h14', set: 'M8 4h12v9H8zM4 9v11h12v-3', rows: 'M4 7h16M4 12h16M4 17h16', cards: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z',
   screen: 'M3 5h11v8H3zM8.500 13v4M6 17h5M17 9h4v8h-7M18 13l3-4-3-4', type: 'M5 6h14M12 6v13M9 19h6', keys: 'M3 7h18v10H3zM7 14h10M7 10.500h.01M11 10.500h.01M15 10.500h.01', off: 'M12 4v8M6.600 7.500a8 8 0 1 0 10.800 0', x: 'M6 6l12 12M18 6L6 18',
 };
 
@@ -39,8 +39,11 @@ function doubt(p) {
   return twin ? `Тот же адрес и логин, что у «${twin.name}»` : '';
 }
 const find = id => profiles.find(p => p.id === id);
+/* Стол живёт в своём окне. Пароль и ошибки показывает главное. */
+const away = s => !!s?.detached && !['password', 'stopped'].includes(s.phase);
 const members = id => profiles.filter(p => p.group === id);
-const loose = () => profiles.filter(p => !groups.some(g => g.id === p.group));
+const stars = () => profiles.filter(p => p.favorite), own = id => members(id).filter(p => !p.favorite);
+const loose = () => profiles.filter(p => !p.favorite && !groups.some(g => g.id === p.group));
 const opened = () => profiles.filter(p => sessions.has(p.id));
 const initials = name => { const w = name.trim().split(/[\s._&,()-]+/).filter(Boolean); return ((w[0]?.[0] ?? '?') + (w[1]?.[0] ?? w[0]?.[1] ?? '')).toUpperCase(); };
 const look = s => !s ? '' : { connected: 'on', connecting: 'busy', waiting: 'busy', password: 'bad', stopped: 'bad' }[s.phase];
@@ -65,6 +68,8 @@ const call = (cmd, args) => invoke(cmd, args).catch(e => { toast(String(e)); thr
 
 /* ---------- Действия ---------- */
 function select(id) {
+  // Главное окно остаётся как есть, а вперёд выходит окно стола.
+  if (away(sessions.get(id))) return act(id, 'focus');
   page = id; view = '';
   render();
   if (!id) return;
@@ -95,16 +100,20 @@ async function openSet(s) {
   screens = await invoke('screens');
   const list = s.items.filter(i => find(i.id)), there = i => i.screen && !find(i.id).multimon && screens.some(x => x.name === i.screen);
   const lost = list.filter(i => i.screen && !screens.some(x => x.name === i.screen));
-  const inner = list.filter(i => !there(i));
+  const inner = list.filter(i => !there(i)), out = new Set(inner.filter(i => sessions.get(i.id)?.detached).map(i => i.id));
+  // Эти столы сейчас вернутся в окно программы.
+  for (const id of out) sessions.get(id).detached = false;
   page = inner[0]?.id ?? ''; view = '';
   for (const { id } of list) if (!sessions.has(id)) sessions.set(id, { id, phase: 'connecting', note: '', attempt: 0, fresh: true });
   render();
+  openSet.busy = true;
   for (const i of list) {
     const s = sessions.get(i.id);
     if (!s || s.fresh || ['password', 'stopped'].includes(s.phase)) await call('open', { id: i.id }).catch(() => {});
     if (there(i)) await invoke('to_screen', { id: i.id, screen: i.screen });
-    else if (s?.detached || spots[i.id]) await act(i.id, 'attach');
+    else if (out.has(i.id) || spots[i.id]) await act(i.id, 'attach');
   }
+  openSet.busy = false;
   if (page) act(page, 'focus');
   if (lost.length) toast(`Нет нужного монитора, открываю в программе: ${lost.map(i => find(i.id)?.name).join(', ')}`);
 }
@@ -146,7 +155,10 @@ const saveSettings = () => call('save_settings', { settings });
 /* ---------- Отрисовка ---------- */
 function render() {
   if (page && !find(page)) page = '';
+  // Стол ушёл в своё окно: показываем соседний, а если его нет, обзор.
+  if (page && away(sessions.get(page))) page = opened().find(p => !away(sessions.get(p.id)))?.id ?? '';
   if (full && !page) return setFull(false);
+  document.body.classList.toggle('pin', full && settings.bar_pin);
   document.body.classList.toggle('rail', settings.rail);
   renderNav(); renderBar();
   $('#page').hidden = !!page; $('#stage').hidden = !page;
@@ -164,13 +176,13 @@ function renderNav() {
       ondragover: e => { if (renderNav.drag) { e.preventDefault(); e.currentTarget.classList.add('drop'); } }, ondragleave: e => e.currentTarget.classList.remove('drop'),
       ondrop: e => { e.preventDefault(); move(renderNav.drag, p.id); },
     }, h('div', { class: 'ico' }, initials(p.name)), h('div', { class: 'txt' }, h('b', {}, p.name), h('span', { 'data-label': p.id }, label(p))),
-      tool('edit', 'Изменить', () => edit(p)), sessions.has(p.id) && tool('off', 'Отключить', () => close(p.id)));
+      away(sessions.get(p.id)) ? tool('pop', 'Вернуть в это окно', () => act(p.id, 'attach')) : tool('edit', 'Изменить', () => edit(p)), sessions.has(p.id) && tool('off', 'Отключить', () => close(p.id)));
     return e;
   };
   if (renderNav.drag) return;
   $('#nav').replaceChildren(
     h('div', { class: `item home ${page || view ? '' : 'sel'}`, tabindex: 0, role: 'button', onclick: () => select(''), onkeydown: e => { if (e.key === 'Enter') select(''); }, title: settings.rail ? 'Обзор' : null }, h('div', { class: 'ico' }, icon('home')), h('div', { class: 'txt' }, h('b', {}, 'Обзор'))),
-    h('div', { class: 'sep' }), ...loose().map(item), ...groups.flatMap(g => [heading(g), ...(g.closed && !settings.rail ? [] : members(g.id).map(item))]));
+    h('div', { class: 'sep' }), ...(stars().length ? [h('div', { class: 'gr fav' }, icon('star'), h('b', {}, 'Избранное')), ...stars().map(item), loose().length > 0 && h('div', { class: 'sep' })].filter(Boolean) : []), ...loose().map(item), ...groups.flatMap(g => [heading(g), ...(g.closed && !settings.rail ? [] : own(g.id).map(item))]));
 }
 function heading(g) {
   const list = members(g.id), on = list.filter(p => sessions.has(p.id)).length;
@@ -182,15 +194,17 @@ function heading(g) {
     tool('all', 'Подключить все', () => openGroup(g.id)), on > 0 && tool('off', 'Отключить все', () => closeGroup(g.id)), tool('edit', 'Изменить группу', () => editGroup(g)));
 }
 const saveGroup = ({ saved, ...group }, password = null) => call('save_group', { group, password });
-const regroup = (id, group) => { const { saved, ...profile } = find(id) ?? {}; return profile.id && profile.group !== group ? call('save_profile', { profile: { ...profile, group }, password: null }) : Promise.resolve(); };
+const regroup = (id, group, favorite = false) => { const { saved, ...profile } = find(id) ?? {}; return profile.id && (profile.group !== group || profile.favorite !== favorite) ? call('save_profile', { profile: { ...profile, group, favorite }, password: null }) : Promise.resolve(); };
+const star = p => { const b = tool('star', p.favorite ? 'Убрать из избранного' : 'В избранное', () => regroup(p.id, p.group, !p.favorite).then(reload), String(p.favorite)); b.classList.add('star'); return b; };
 async function move(id, before) {
   if (!id || id === before) return;
   const from = profiles.findIndex(p => p.id === id), to = profiles.findIndex(p => p.id === before);
   const [p] = profiles.splice(from, 1);
   profiles.splice(to, 0, p);
-  const ids = profiles.map(p => p.id), group = find(before).group;
+  const ids = profiles.map(p => p.id), target = find(before);
   // Бросили на подключение из другой группы: переезжает туда же.
-  await regroup(id, group);
+  // На избранное: становится избранным и остаётся в своей группе.
+  await regroup(id, target.favorite ? p.group : target.group, target.favorite);
   await call('reorder', { ids });
   await reload();
 }
@@ -202,6 +216,8 @@ function renderBar() {
   else $('#head').replaceChildren(h('span', {}, up ? `${up} ${plural(up, 'подключение активно', 'подключения активны', 'подключений активно')}` : 'Нет активных подключений'));
   const live = s?.phase === 'connected';
   $('#acts').replaceChildren(...[
+    p && !full && star(p),
+    full && tool('pin', settings.bar_pin ? 'Открепить панель' : 'Закрепить панель вверху экрана', () => { setting('bar_pin', !settings.bar_pin); document.body.classList.remove('reveal'); render(); }, String(settings.bar_pin)),
     p && opened().length > 1 && tool('tiles', 'Все рядом', () => setTiles(!settings.tiles), settings.tiles),
     live && tool('type', 'Набрать текст из буфера обмена нажатиями клавиш (Ctrl+Alt+Insert)', () => act(page, 'paste')),
     live && tool('keys', 'Отправить Ctrl+Alt+Del', () => act(page, 'cad')),
@@ -221,11 +237,11 @@ function renderHome() {
   const up = [...sessions.values()].filter(s => s.phase === 'connected').length, list = matching();
   const card = p => {
     const shot = sessions.has(p.id) && shots.get(p.id), slim = settings.compact && !sessions.has(p.id), odd = !sessions.has(p.id) && doubt(p);
-    const view = h('div', { class: `view ${shot ? 'has' : ''}` }, icon('desk'));
+    const view = h('div', { class: `view ${shot ? 'has' : ''}` }, icon('desk'), tag(p), away(sessions.get(p.id)) && h('div', { class: 'over' }, tool('pop', 'Вернуть в это окно', () => act(p.id, 'attach')), screens.length > 1 && tool('screen', 'На другой монитор', () => toScreen(p.id))));
     if (shot) view.style.backgroundImage = `url(${shot})`;
     return h('article', { class: `card ${slim ? 'slim' : ''} ${look(sessions.get(p.id)) || (reach[p.id] ? 'up' : '')}`, 'data-mark': p.mark || null, title: [!sessions.has(p.id) && reach[p.id] && 'Сервер доступен', p.notes].filter(Boolean).join('\n') || null, 'data-hue': p.hue, tabindex: 0, draggable: 'true', onclick: () => select(p.id), onkeydown: e => { if (e.key === 'Enter' && e.target === e.currentTarget) select(p.id); },
       ondragstart: e => { e.dataTransfer.setData('application/x-multirdp', p.id); e.dataTransfer.effectAllowed = 'move'; renderHome.drag = true; }, ondragend: e => { renderHome.drag = false; renderHome(); if (e.dataTransfer.dropEffect === 'none') dropOut(p.id); } }, ...(slim ? [] : [view]),
-      h('footer', {}, h('i', { class: 'dot' }), h('div', { class: 'txt' }, h('b', {}, p.name), h('span', { 'data-label': p.id }, label(p)), p.notes && h('span', { class: 'memo' }, p.notes.replace(/\s+/g, ' ')), odd && h('span', { class: 'odd', title: odd }, odd)), tag(p),
+      h('footer', {}, h('i', { class: 'dot' }), h('div', { class: 'txt' }, h('b', {}, p.name), h('span', { 'data-label': p.id }, label(p)), p.notes && h('span', { class: 'memo' }, p.notes.replace(/\s+/g, ' ')), odd && h('span', { class: 'odd', title: odd }, odd)), slim && tag(p), star(p),
         tool('edit', 'Изменить', () => edit(p)), sessions.has(p.id) && tool('off', 'Отключить', () => close(p.id))));
   };
   // Поле поиска остаётся на месте, иначе каждое обновление сбивало бы набор.
@@ -247,8 +263,9 @@ function renderHome() {
   // Открытые идут первыми: у них картинки, и строки не рвут сетку.
   const lay = own => { const up = own.filter(p => !settings.compact || sessions.has(p.id)), down = own.filter(p => !up.includes(p)); return [...up.map(card), ...(up.length && down.length ? [h('i', { class: 'br' })] : []), ...down.map(card)]; };
   const title = (g, own) => h('div', { class: 'title' }, h('h2', {}, g.name), own.some(p => sessions.has(p.id)) && h('button', { class: 'quiet', onclick: () => closeGroup(g.id) }, 'Отключить все'), own.some(p => !sessions.has(p.id)) && h('button', { class: 'quiet', onclick: () => openGroup(g.id) }, 'Подключить все'), tool('edit', 'Изменить группу', () => editGroup(g)));
-  const grouped = groups.flatMap(g => { const own = list.filter(p => p.group === g.id); return own.length ? [title(g, own), ...lay(own)] : []; });
-  $('#page .cards').replaceChildren(...lay(list.filter(p => loose().includes(p))), ...grouped, ...(list.length ? [] : [h('div', { class: 'none' }, h('p', {}, `«${query}» нет в списке.`), isHost(query) && h('button', { class: 'primary', onclick: quick }, `Подключиться к ${query}`))]));
+  const grouped = groups.flatMap(g => { const own = list.filter(p => p.group === g.id && !p.favorite); return own.length ? [title(g, own), ...lay(own)] : []; });
+  const fav = list.filter(p => p.favorite), rest = list.filter(p => loose().includes(p)), head = text => h('div', { class: 'title' }, h('h2', {}, text));
+  $('#page .cards').replaceChildren(...(fav.length ? [head('Избранное'), ...lay(fav), ...(rest.length ? [head('Остальные')] : [])] : []), ...lay(rest), ...grouped, ...(list.length ? [] : [h('div', { class: 'none' }, h('p', {}, `«${query}» нет в списке.`), isHost(query) && h('button', { class: 'primary', onclick: quick }, `Подключиться к ${query}`))]));
 }
 const matching = () => profiles.filter(p => !query || fits(query, [p.name, p.host, p.login, p.notes, groups.find(g => g.id === p.group)?.name]));
 const isHost = s => /^[^\s/\\]+$/.test(s) && /[.:]|^[a-z0-9-]{2,}$/i.test(s);
@@ -293,6 +310,7 @@ function renderSettings() {
     h('section', {}, h('h2', {}, 'Работа'),
       toggle('restore', 'Открывать прошлые подключения при запуске'),
       toggle('grab_keys', 'Передавать Alt+Tab и клавишу Win на удалённый компьютер', 'Действует со следующего подключения'),
+      toggle('bar_pin', 'Закрепить панель вверху экрана', 'Для стола во весь экран. Стол под панелью становится немного ниже, ничего не закрывая'),
       toggle('compact', 'Компактный обзор', 'Картинки только у открытых столов, остальные строками'),
       toggle('notify', 'Сообщать об обрыве связи', 'Уведомлением Windows, когда программа не на виду'),
       toggle('probe', 'Проверять, доступны ли серверы', 'Раз в 2 минуты, пока видно окно или виджет'),
@@ -429,7 +447,6 @@ function message(p, s) {
   const thin = !p.slow && !s?.vpn && h('button', { class: 'quiet', title: 'Меньше трафика и терпеливее к задержкам', onclick: () => thrifty(p) }, 'Сеть медленная');
   const vpn = s?.vpn && h('p', { class: 'tip' }, s.vpn === 'off' ? 'Похоже, VPN не включён: раньше этот сервер открывался через него. Как только он включится, программа подключится сама.' : 'Возможно, нужен VPN: адрес похож на внутренний, а путь к нему идёт через обычный интернет.');
   if (!s) return say(h('h2', {}, p.name), h('p', {}, label(p)), row(h('button', { class: 'primary', onclick: () => open(p.id) }, 'Подключиться')));
-  if (s.detached) return say(h('h2', {}, 'Открыт в отдельном окне'), row(h('button', { class: 'primary', onclick: () => act(p.id, 'focus') }, 'Показать окно'), screens.length > 1 && h('button', { onclick: () => toScreen(p.id) }, 'На другой монитор'), h('button', { class: 'quiet', onclick: () => act(p.id, 'attach') }, 'Вернуть сюда')));
   if (s.phase === 'connecting') return say(h('div', { class: 'ring' }), h('h2', {}, s.attempt ? 'Переподключение…' : 'Подключение…'), vpn, h('p', {}, s.note || (p.slow ? `${p.host}. На медленной сети это может занять минуту.` : p.host)), row(...[vpn && hasVpn && h('button', { class: 'primary', onclick: () => call('open_vpn') }, 'Открыть MultiVPN'), thin, stop].filter(Boolean)));
   if (s.phase === 'waiting') return say(h('div', { class: 'ring' }), h('h2', {}, s.note), vpn, h('p', { 'data-wait': p.id }, wait(s)), row(...[s.vpn && hasVpn && h('button', { class: 'primary', onclick: () => call('open_vpn') }, 'Открыть MultiVPN'), again('Подключиться сейчас', !(s.vpn && hasVpn)), thin, stop].filter(Boolean)));
   if (s.phase === 'password') {
@@ -533,7 +550,7 @@ function ask(title, text, yes, button = 'Удалить') {
 }
 
 let editing;
-const blank = () => ({ id: '', host: '', port: 3389, name: '', user: '', gateway: '', hue: profiles.length % 6, clipboard: true, drives: false, printers: false, audio: 'local', verify: 'ask', admin: false, autostart: false, slow: false, group: '', multimon: false, prompt: false, mark: '', notes: '' });
+const blank = () => ({ id: '', host: '', port: 3389, name: '', user: '', gateway: '', hue: profiles.length % 6, clipboard: true, drives: false, printers: false, audio: 'local', verify: 'ask', admin: false, autostart: false, slow: false, group: '', multimon: false, prompt: false, mark: '', notes: '', favorite: false });
 function edit(p) {
   editing = p ?? blank();
   const d = $('#edit'), f = d.querySelector('form');
@@ -617,9 +634,9 @@ setInterval(() => {
   for (const e of document.querySelectorAll('[data-wait]')) { const s = sessions.get(e.dataset.wait); if (s) e.textContent = wait(s); }
 }, 500);
 
-function hotkey(id) {
+function hotkey(id, from) {
   if (document.querySelector('dialog[open]')) return;
-  const list = opened(), at = list.findIndex(p => p.id === page);
+  const list = opened(), at = list.findIndex(p => p.id === (from ?? page));
   if (id <= 9) { if (profiles[id - 1]) select(profiles[id - 1].id); }
   else if (id === 22) setFull(!full);
   else if (id === 23) select('');
@@ -650,15 +667,16 @@ function hotkey(id) {
   await listen('learned', reload);
   await listen('journal', () => { if (view === 'journal' && !page) renderJournal(); });
   await listen('notice', ({ payload }) => toast(payload, true));
+  await listen('attached', ({ payload }) => { const s = sessions.get(payload); if (!s) return; s.detached = false; openSet.busy ? render() : select(payload); });
   await listen('go', ({ payload }) => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); if (find(payload)) select(payload); });
   await listen('open-set', ({ payload }) => { document.querySelectorAll('dialog[open]').forEach(d => d.close()); const s = sets.find(s => s.id === payload); if (s) openSet(s); });
   await listen('open-group', ({ payload }) => openGroup(payload));
   await listen('close', ({ payload }) => close(payload));
   await listen('off', () => $('#off').click());
   await listen('reach', ({ payload }) => { reach = payload; if (!page && !view) renderHome(); });
-  await listen('settings', ({ payload }) => { settings = payload; theme(); for (const e of document.querySelectorAll('[data-set]')) e.checked = settings[e.dataset.set]; });
-  await listen('hotkey', ({ payload }) => hotkey(payload));
-  await listen('reveal', ({ payload }) => { document.body.classList.toggle('reveal', payload && full); renderBar(); sync(); });
+  await listen('settings', ({ payload }) => { settings = payload; theme(); for (const e of document.querySelectorAll('[data-set]')) e.checked = settings[e.dataset.set]; if (full) render(); });
+  await listen('hotkey', ({ payload }) => hotkey(...payload));
+  await listen('reveal', ({ payload }) => { document.body.classList.toggle('reveal', payload && full && !settings.bar_pin); renderBar(); sync(); });
   reach = await invoke('reach'); hasVpn = await invoke('has_vpn'); screens = await invoke('screens');
   const s = await reload();
   await invoke('ready');

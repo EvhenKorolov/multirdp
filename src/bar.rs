@@ -1,24 +1,31 @@
 //! Панель у верхнего края, пока рабочий стол открыт своим окном на весь экран.
-//! Без неё из стола на всех мониторах было бы не выйти мышью.
+//! Без неё из стола на всех мониторах было бы не выйти мышью. У каждого стола панель своя.
 use crate::engine::{post, Msg, To};
 use crate::widget::float;
-use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindowBuilder};
-use windows::Win32::Foundation::RECT;
+use multirdp_core::profiles::Store;
+use std::sync::Mutex;
+use tauri::{AppHandle, Emitter, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use windows::Win32::Foundation::{HWND, RECT};
+use windows::Win32::UI::WindowsAndMessaging::*;
 
-const SIZE: (f64, f64) = (860.0, 44.0);
+const WIDTH: f64 = 980.0;
+pub const HEIGHT: i32 = 44;
+
+fn find(app: &AppHandle, id: &str) -> Option<WebviewWindow> {
+    app.get_webview_window(&format!("bar-{id}"))
+}
 
 /// Готовит окно заранее. Из главного потока WebView2 создавать нельзя.
-pub fn prepare(app: &AppHandle) {
-    let app = app.clone();
+pub fn prepare(app: &AppHandle, id: &str) {
+    let (app, id) = (app.clone(), id.to_string());
     std::thread::spawn(move || {
-        if app.get_webview_window("bar").is_none() {
-            let _ = WebviewWindowBuilder::new(&app, "bar", WebviewUrl::App("bar.html".into()))
+        if find(&app, &id).is_none() {
+            let _ = WebviewWindowBuilder::new(&app, format!("bar-{id}"), WebviewUrl::App("bar.html".into()))
                 .title("MultiRDP: панель")
-                .inner_size(SIZE.0, SIZE.1)
+                .inner_size(WIDTH, HEIGHT as f64)
                 .decorations(false)
                 .resizable(false)
                 .skip_taskbar(true)
-                .always_on_top(true)
                 .focusable(false)
                 .focused(false)
                 .visible(false)
@@ -27,22 +34,46 @@ pub fn prepare(app: &AppHandle) {
     });
 }
 
-/// Показывает панель по центру верхнего края монитора. Возвращает её место.
-pub fn show(app: &AppHandle, screen: RECT, id: &str, name: &str, mark: &str) -> Option<RECT> {
-    let w = app.get_webview_window("bar")?;
-    let monitors = w.available_monitors().ok()?;
-    let _ = w.emit("bar", (id, name, monitors.len(), mark));
-    let k = monitors.iter().find(|m| m.position().x == screen.left && m.position().y == screen.top)?.scale_factor();
-    let (width, height) = ((SIZE.0 * k) as i32, (SIZE.1 * k) as i32);
-    let left = screen.left + (screen.right - screen.left - width) / 2;
-    let _ = w.set_position(PhysicalPosition::new(left, screen.top));
+/// Показывает панель у верхнего края монитора: посередине или во всю ширину. Возвращает её место.
+/// Окно стола становится владельцем панели, поэтому она всегда над ним, но не над чужими окнами.
+pub fn show(app: &AppHandle, id: &str, frame: HWND, screen: RECT, wide: bool) -> Option<RECT> {
+    let w = find(app, id)?;
+    let k = w.available_monitors().ok()?.iter().find(|m| m.position().x == screen.left && m.position().y == screen.top)?.scale_factor();
+    let full = screen.right - screen.left;
+    let width = if wide { full } else { ((WIDTH * k) as i32).min(full) };
+    let (left, height) = (screen.left + (full - width) / 2, (HEIGHT as f64 * k) as i32);
+    let hwnd = w.hwnd().ok()?;
+    unsafe {
+        SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, frame.0 as isize);
+        // Дважды: на мониторе с другим масштабом размер окна меняется после переноса.
+        for _ in 0..2 {
+            let _ = SetWindowPos(hwnd, Some(HWND_TOP), left, screen.top, width, height, SWP_NOACTIVATE);
+        }
+    }
     float(&w, true);
     Some(RECT { left, top: screen.top, right: left + width, bottom: screen.top + height })
 }
 
-pub fn hide(app: &AppHandle) {
-    if let Some(w) = app.get_webview_window("bar") {
+pub fn hide(app: &AppHandle, id: &str) {
+    if let Some(w) = find(app, id) {
         float(&w, false);
+    }
+}
+
+/// Окно стола закрывается: вместе с владельцем Windows удалила бы и панель.
+pub fn release(app: &AppHandle, id: &str) {
+    if let Some(w) = find(app, id) {
+        float(&w, false);
+        if let Ok(hwnd) = w.hwnd() {
+            unsafe { SetWindowLongPtrW(hwnd, GWLP_HWNDPARENT, 0) };
+        }
+    }
+}
+
+/// Стол закрыт совсем, панель больше не нужна.
+pub fn remove(app: &AppHandle, id: &str) {
+    if let Some(w) = find(app, id) {
+        let _ = w.destroy();
     }
 }
 
@@ -53,6 +84,17 @@ pub fn bar(app: AppHandle, id: String, what: String) {
         "paste" => post(Msg::Paste(id)),
         "screen" => post(Msg::Screen(id, To::Step(1))),
         "min" => post(Msg::Minimize(id)),
+        "pin" => {
+            let settings = {
+                let db = app.state::<Mutex<Store>>();
+                let mut db = db.lock().unwrap();
+                db.data.settings.bar_pin ^= true;
+                let _ = db.save();
+                db.data.settings.clone()
+            };
+            post(Msg::Pin(settings.bar_pin));
+            let _ = app.emit("settings", settings);
+        }
         "attach" => {
             crate::tray::show(&app);
             post(Msg::Attach(id));

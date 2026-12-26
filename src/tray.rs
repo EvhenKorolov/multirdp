@@ -78,7 +78,13 @@ fn menu(app: &AppHandle) -> tauri::Result<Menu<Wry>> {
         menu.append(&line()?)?;
     }
     // Длинное меню не поместится на экран, остальное есть в окне.
-    for p in profiles.iter().filter(|p| !groups.iter().any(|g| g.id == p.group)).take(25) {
+    for p in profiles.iter().filter(|p| p.favorite).take(25) {
+        menu.append(&entry(p)?)?;
+    }
+    if profiles.iter().any(|p| p.favorite) {
+        menu.append(&line()?)?;
+    }
+    for p in profiles.iter().filter(|p| !p.favorite && !groups.iter().any(|g| g.id == p.group)).take(25) {
         menu.append(&entry(p)?)?;
     }
     for g in groups.iter().filter(|g| profiles.iter().any(|p| p.group == g.id)) {

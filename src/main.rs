@@ -204,6 +204,7 @@ fn reorder(app: AppHandle, db: Db, ids: Vec<String>) -> Res<()> {
 fn save_settings(app: AppHandle, db: Db, settings: Settings) -> Res<()> {
     post(Msg::Hotkeys(settings.hotkeys));
     post(Msg::Jump(settings.jump));
+    post(Msg::Pin(settings.bar_pin));
     let mut db = db.lock().unwrap();
     db.data.settings = settings.clone();
     save(&db)?;
@@ -277,6 +278,7 @@ async fn import_settings(app: AppHandle, db: Db<'_>) -> Res<Option<usize>> {
     drop(db);
     post(Msg::Hotkeys(settings.hotkeys));
     post(Msg::Jump(settings.jump));
+    post(Msg::Pin(settings.bar_pin));
     let _ = app.emit("settings", settings);
     listed(&app);
     Ok(Some(added))
@@ -431,9 +433,11 @@ fn main() {
             app.manage(Mutex::new(Journal::load(dir.join("journal.jsonl"))));
             let hotkeys = store.data.settings.hotkeys;
             let jump = store.data.settings.jump;
+            let pin = store.data.settings.bar_pin;
             app.manage(Mutex::new(store));
             engine::start(app.handle().clone(), window.hwnd()?, hotkeys)?;
             post(Msg::Jump(jump));
+            post(Msg::Pin(pin));
             let handle = app.handle().clone();
             std::thread::spawn(move || updates::run(handle));
             tray::build(app.handle())?;

@@ -32,6 +32,8 @@ pub struct Profile {
     /// work, test или пусто: цветная полоса над столом.
     pub mark: String,
     pub notes: String,
+    /// В избранном: стоит в списке первым, отдельно от группы.
+    pub favorite: bool,
 }
 
 /// Набор: какие столы открыть вместе и где.
@@ -86,6 +88,7 @@ impl Default for Profile {
             prompt: false,
             mark: String::new(),
             notes: String::new(),
+            favorite: false,
         }
     }
 }
@@ -185,6 +188,8 @@ pub struct Settings {
     pub notify: bool,
     /// Ctrl+Alt+M открывает быстрый переход из любой программы.
     pub jump: bool,
+    /// Панель стола во весь экран видна всегда, а не только у верхнего края.
+    pub bar_pin: bool,
 }
 
 impl Default for Settings {
@@ -206,6 +211,7 @@ impl Default for Settings {
             compact: true,
             notify: true,
             jump: true,
+            bar_pin: false,
         }
     }
 }
@@ -302,10 +308,10 @@ impl Store {
         format!("{n:x}")
     }
 
-    /// Порядок везде один: сначала без группы, потом группы подряд. По нему же идут номера клавиш.
+    /// Порядок везде один: сначала избранное, потом без группы, потом группы подряд. По нему же идут номера клавиш.
     fn arrange(&mut self) {
         let groups = &self.data.groups;
-        self.data.profiles.sort_by_key(|p| groups.iter().position(|g| g.id == p.group).map_or(0, |i| i + 1));
+        self.data.profiles.sort_by_key(|p| (!p.favorite, groups.iter().position(|g| g.id == p.group).map_or(0, |i| i + 1)));
     }
 
     pub fn put_group(&mut self, mut g: Group) -> Result<String, String> {
@@ -468,6 +474,24 @@ mod tests {
         db.remove(&a);
         assert_eq!(db.data.sets.iter().map(|s| s.name.as_str()).collect::<Vec<_>>(), ["Утро"]);
         assert_eq!(db.data.sets[0].items, [item(&b)]);
+    }
+
+    #[test]
+    fn favorites_come_first() {
+        let mut db = Store { path: PathBuf::new(), data: Data::default() };
+        let group = db.put_group(Group { name: "Г".into(), ..Default::default() }).unwrap();
+        db.put(at("a"));
+        let b = db.put(Profile { group: group.clone(), ..at("b") });
+        let c = db.put(Profile { group, ..at("c") });
+        let order = |db: &Store| db.data.profiles.iter().map(|p| p.host.clone()).collect::<String>();
+        let star = |db: &mut Store, id: &str, favorite| db.put(Profile { favorite, ..db.profile(id).unwrap().clone() });
+        star(&mut db, &c, true);
+        assert_eq!(order(&db), "cab");
+        star(&mut db, &b, true);
+        db.reorder(&[b.clone(), c.clone()]);
+        assert_eq!(order(&db), "bca");
+        star(&mut db, &b, false);
+        assert_eq!(order(&db), "cab");
     }
 
     #[test]

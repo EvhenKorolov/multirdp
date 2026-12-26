@@ -9,7 +9,7 @@ const look = s => !s ? '' : { connected: 'on', connecting: 'busy', waiting: 'bus
 const group = p => data.groups.find(g => g.id === p.group)?.name;
 
 function search() {
-  const q = input.value, first = p => sessions.has(p.id) ? 0 : 1;
+  const q = input.value, first = p => sessions.has(p.id) ? 0 : p.favorite ? 1 : 2;
   const servers = data.profiles.filter(p => fits(q, [p.name, p.host, p.login, group(p), p.notes])).sort((a, b) => first(a) - first(b));
   const sets = data.sets.filter(s => fits(q, [s.name, 'набор']));
   items = [...servers.map(p => ({ p })), ...sets.map(s => ({ s }))];

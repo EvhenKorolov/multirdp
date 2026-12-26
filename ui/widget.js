@@ -17,7 +17,7 @@ let last = '';
 function draw() {
   const list = profiles.filter(p => !settings.widget_open_only || sessions.has(p.id));
   const up = [...sessions.values()].filter(s => s.phase === 'connected').length;
-  const key = JSON.stringify([groups, list.map(p => [p.id, p.name, p.hue, p.group, label(p), look(sessions.get(p.id)), settings.widget_tiles && shots[p.id]?.length]), settings]);
+  const key = JSON.stringify([groups, list.map(p => [p.id, p.name, p.hue, p.group, p.favorite, label(p), look(sessions.get(p.id)), settings.widget_tiles && shots[p.id]?.length]), settings]);
   if (key === last) return;
   last = key;
   $('header b').textContent = up ? `Подключено: ${up}` : 'Нет подключений';
@@ -37,8 +37,8 @@ function draw() {
     const line = el('div', 'ln'); line.append(el('div', 'ico', initials(p.name)), txt); box.append(line);
     return box;
   };
-  const of = id => list.filter(p => p.group === id);
-  $('main').replaceChildren(...list.filter(p => !groups.some(g => g.id === p.group)).map(row), ...groups.flatMap(g => of(g.id).length ? [el('div', 'cap', g.name), ...of(g.id).map(row)] : []));
+  const of = id => list.filter(p => !p.favorite && p.group === id), fav = list.filter(p => p.favorite);
+  $('main').replaceChildren(...(fav.length ? [el('div', 'cap', 'Избранное'), ...fav.map(row)] : []), ...list.filter(p => !p.favorite && !groups.some(g => g.id === p.group)).map(row), ...groups.flatMap(g => of(g.id).length ? [el('div', 'cap', g.name), ...of(g.id).map(row)] : []));
   if (!list.length) $('main').append(el('p', '', profiles.length ? 'Открытых столов нет' : 'Добавьте подключение в главном окне'));
   invoke('widget_size', { height: $('header').offsetHeight + $('main').scrollHeight + 2 });
 }
