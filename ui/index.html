@@ -26,6 +26,7 @@
   <div id="head" data-tauri-drag-region></div>
   <div id="acts"></div>
   <div class="win">
+    <button id="tray" title="Свернуть в трей" aria-label="Свернуть в трей"><svg viewBox="0 0 12 12"><path d="M6 1.500v5.500M3.500 4.700L6 7.200l2.500-2.500M1.500 10.500h9"/></svg></button>
     <button id="min" aria-label="Свернуть окно"><svg viewBox="0 0 12 12"><path d="M1.500 6h9"/></svg></button>
     <button id="max" aria-label="Развернуть окно"><svg viewBox="0 0 12 12"><rect x="1.500" y="1.500" width="9" height="9" rx="1.500"/></svg></button>
     <button id="close" aria-label="Закрыть окно"><svg viewBox="0 0 12 12"><path d="M2 2l8 8M10 2l-8 8"/></svg></button>
@@ -42,7 +43,11 @@
       <label>Адрес компьютера<input name="host" autocomplete="off" spellcheck="false" placeholder="server.example.com или 192.0.2.15"></label>
       <label>Порт<input name="port" inputmode="numeric" maxlength="5"></label>
     </div>
-    <label>Название<input name="name" autocomplete="off" maxlength="60" placeholder="Например, Бухгалтерия"></label>
+    <div class="cols two">
+      <label>Название<input name="name" autocomplete="off" maxlength="60" placeholder="Например, Бухгалтерия"></label>
+      <label>Группа<input name="group" autocomplete="off" maxlength="60" list="groups" placeholder="Без группы"></label>
+    </div>
+    <datalist id="groups"></datalist>
     <div class="cols two">
       <label>Логин<input name="user" autocomplete="off" spellcheck="false" placeholder="user или DOMAIN\user"></label>
       <label>Пароль<input name="password" type="password" autocomplete="new-password"></label>
@@ -50,6 +55,8 @@
     <p class="hint">Пароль хранится в диспетчере учётных данных Windows, а не в файле программы.</p>
     <label class="check"><input name="slow" type="checkbox"> Медленная или нестабильная сеть</label>
     <p class="hint">Меньше цветов и украшений, без звука, дисков и принтеров, разрешение не больше 1280×800. Ввод идёт первым.</p>
+    <label class="check"><input name="multimon" type="checkbox"> Рабочий стол на всех мониторах</label>
+    <p class="hint">Во весь экран стол займёт все ваши мониторы. В окне он показывается целиком, но мельче.</p>
     <div class="line"><span>Цвет</span><div id="hues" role="radiogroup" aria-label="Цвет"></div></div>
     <details>
       <summary>Дополнительно</summary>
@@ -64,7 +71,20 @@
       </div>
       <label>Шлюз удалённых рабочих столов<input name="gateway" autocomplete="off" spellcheck="false" placeholder="Не используется"></label>
     </details>
-    <menu><button type="button" class="danger ghost" id="drop">Удалить</button><i></i><button type="button" class="quiet" data-cancel>Отмена</button><button class="primary">Сохранить</button></menu>
+    <menu><button type="button" class="danger ghost" id="drop">Удалить</button><button type="button" class="quiet" id="copy">Создать копию</button><i></i><button type="button" class="quiet" data-cancel>Отмена</button><button class="primary">Сохранить</button></menu>
+  </form>
+</dialog>
+<dialog id="group">
+  <form method="dialog">
+    <h2></h2>
+    <p class="wrong" hidden></p>
+    <label>Название<input name="name" autocomplete="off" maxlength="60" placeholder="Например, Склад"></label>
+    <div class="cols two">
+      <label>Общий логин<input name="user" autocomplete="off" spellcheck="false" placeholder="Можно не задавать"></label>
+      <label>Общий пароль<input name="password" type="password" autocomplete="new-password"></label>
+    </div>
+    <p class="hint">Подходят всем подключениям группы, у которых не указан свой логин. Когда пароль сменится, хватит поменять его здесь.</p>
+    <menu><button type="button" class="danger ghost" id="ungroup">Удалить</button><i></i><button type="button" class="quiet" data-cancel>Отмена</button><button class="primary">Сохранить</button></menu>
   </form>
 </dialog>
 <dialog id="confirm">

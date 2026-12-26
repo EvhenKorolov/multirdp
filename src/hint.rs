@@ -1,6 +1,7 @@
 //! Подсказка с логином и паролем рядом с окном «Безопасность Windows». Заполнить то окно
 //! сама программа не может, Windows это запрещает, поэтому пароль вставляет пользователь.
 //! Окно отдельное: главное на это время заблокировано.
+use crate::widget::float;
 use serde::Serialize;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -63,7 +64,7 @@ fn follow(app: &AppHandle, id: &str, owner: isize) {
                 if shown != dialog.0 as isize {
                     shown = dialog.0 as isize;
                     let _ = window.emit("hints", ());
-                    let _ = window.show();
+                    float(&window, true);
                 }
             }
             None if shown != 0 => {
@@ -89,7 +90,7 @@ pub fn hide(app: &AppHandle, id: &str) {
     if let Some(w) = app.get_webview_window("hint") {
         let _ = w.emit("hints", ());
         if empty {
-            let _ = w.hide();
+            float(&w, false);
         }
     }
 }
@@ -112,7 +113,7 @@ fn window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
     }
 }
 
-unsafe fn dialog_of(owner: isize) -> Option<HWND> {
+pub unsafe fn dialog_of(owner: isize) -> Option<HWND> {
     let mut at = None;
     while let Ok(h) = FindWindowExW(None, at, w!("Credential Dialog Xaml Host"), None) {
         if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_ok_and(|o| o.0 as isize == owner) {
@@ -174,7 +175,7 @@ pub fn hint_size(window: WebviewWindow, height: f64) {
 #[tauri::command]
 pub fn hint_close(app: AppHandle) {
     if let Some(w) = app.get_webview_window("hint") {
-        let _ = w.hide();
+        float(&w, false);
     }
 }
 

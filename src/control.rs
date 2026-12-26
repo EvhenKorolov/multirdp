@@ -132,6 +132,8 @@ pub struct Options<'a> {
     pub grab_keys: bool,
     /// Пароль вводит пользователь в окне Windows, сохранённый не передаём.
     pub prompt: bool,
+    /// Удалённый стол повторяет расположение всех мониторов, size тогда размер их общей области.
+    pub multi: bool,
 }
 
 pub struct Control {
@@ -259,6 +261,10 @@ impl Control {
         // Исключение: сервер с политикой «всегда запрашивать пароль» верит только системному.
         let raw = Raw::new(&c.0, &NON_SCRIPTABLE5)?;
         let ask = o.prompt || o.password.is_empty();
+        if o.multi {
+            c.put("FullScreen", true)?;
+            raw.put_bool(53, true)?; // UseMultimon
+        }
         raw.put_bool(19, o.prompt)?; // PromptForCredentials
         raw.put_bool(47, false)?; // PromptForCredsOnClient
         raw.put_bool(63, ask)?; // AllowPromptingForCredentials

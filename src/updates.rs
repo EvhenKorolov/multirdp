@@ -64,7 +64,7 @@ pub fn run(app: AppHandle) {
                     }
                 }
             }
-            let away = app.get_webview_window("main").is_some_and(|w| w.is_minimized().unwrap_or(false));
+            let away = app.get_webview_window("main").is_some_and(|w| w.is_minimized().unwrap_or(false) || !w.is_visible().unwrap_or(true));
             if found && idle && away && block_on(install_update(app.clone())).is_err() {
                 found = false;
             }

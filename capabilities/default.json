@@ -1,6 +1,6 @@
 {
   "identifier": "default",
-  "windows": ["main", "hint"],
+  "windows": ["main", "hint", "widget", "bar"],
   "permissions": [
     "core:event:default",
     "core:window:allow-minimize",

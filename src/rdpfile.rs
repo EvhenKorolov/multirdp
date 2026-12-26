@@ -29,6 +29,7 @@ pub fn parse(raw: &[u8], title: &str) -> Option<Profile> {
             "drivestoredirect" => p.drives = !value.is_empty(),
             "connection type" => p.slow = value == "1",
             "administrative session" => p.admin = on,
+            "use multimon" => p.multimon = on,
             "audiomode" => p.audio = match value { "1" => "remote", "2" => "off", _ => "local" }.into(),
             "authentication level" => p.verify = match value { "0" => "never", "1" => "strict", _ => "ask" }.into(),
             _ => {}

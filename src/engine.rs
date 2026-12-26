@@ -1,15 +1,16 @@
 //! Сеансы: их окна, состояние и переподключение. Всё, кроме `post`, работает в главном потоке.
 use crate::control::{Control, Event, Options};
-use crate::{hint, input};
+use crate::{bar, hint, input, tray};
 use multirdp_core::{policy, policy::Verdict, profiles::Profile};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, RefCell};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::net::{TcpStream, ToSocketAddrs};
 use std::rc::Rc;
-use std::sync::{atomic::{AtomicIsize, Ordering}, Mutex};
+use std::sync::{atomic::{AtomicBool, AtomicIsize, Ordering}, Mutex};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
+use windows::Win32::System::Threading::{GetCurrentProcess, TerminateProcess};
 use windows::core::{w, Result, PCWSTR};
 use windows::Win32::Foundation::*;
 use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_USE_IMMERSIVE_DARK_MODE};
@@ -27,6 +28,15 @@ pub struct Rect {
     pub y: i32,
     pub w: i32,
     pub h: i32,
+}
+
+impl Rect {
+    /// Самый большой прямоугольник с пропорциями `of` посередине этого.
+    fn inscribe(self, of: Rect) -> Rect {
+        let k = (self.w as f64 / of.w.max(1) as f64).min(self.h as f64 / of.h.max(1) as f64);
+        let (w, h) = ((of.w as f64 * k).round() as i32, (of.h as f64 * k).round() as i32);
+        Rect { x: self.x + (self.w - w) / 2, y: self.y + (self.h - h) / 2, w, h }
+    }
 }
 
 #[derive(Deserialize)]
@@ -54,6 +64,10 @@ pub enum Msg {
     Focus(String),
     Detach(String),
     Attach(String),
+    /// Показать на всех мониторах.
+    Span(String),
+    Toggle(String),
+    Minimize(String),
     CtrlAltDel(String),
     Layout(Layout),
     Full(bool),
@@ -62,11 +76,46 @@ pub enum Msg {
     Probe(String, u32, bool),
     Dead(String, u32),
     NetChanged,
+    /// Разослать состояние ещё раз: открылось новое окно.
+    Refresh,
     Quit,
 }
 
 static INBOX: Mutex<VecDeque<Msg>> = Mutex::new(VecDeque::new());
 static PUMP: AtomicIsize = AtomicIsize::new(0);
+static STATUSES: Mutex<Vec<Status>> = Mutex::new(vec![]);
+/// Последние снимки столов: главная страница и виджет открываются в разное время.
+static SHOTS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
+thread_local! {
+    /// Компоненты, у которых ещё открыто окно Windows с паролем. Если удалить такой сразу,
+    /// он будет ждать закрытия окна и остановит все остальные столы.
+    static LEFT: RefCell<Vec<Rc<Control>>> = const { RefCell::new(Vec::new()) };
+}
+static WIDGET: AtomicBool = AtomicBool::new(false);
+/// На экране есть виджет с картинками столов: снимки нужны и от невидимых сеансов.
+static LIVE: AtomicBool = AtomicBool::new(false);
+
+pub fn set_live(on: bool) {
+    LIVE.store(on, Ordering::Relaxed);
+}
+
+pub fn statuses() -> Vec<Status> {
+    STATUSES.lock().unwrap().clone()
+}
+
+pub fn widget_ready() -> bool {
+    WIDGET.load(Ordering::Relaxed)
+}
+
+pub fn set_widget_ready(on: bool) {
+    WIDGET.store(on, Ordering::Relaxed);
+}
+
+#[tauri::command]
+pub fn shots() -> HashMap<String, String> {
+    post(Msg::Refresh);
+    SHOTS.lock().unwrap().clone().unwrap_or_default()
+}
 
 /// Ставит сообщение в очередь главного потока. Можно звать откуда угодно.
 pub fn post(msg: Msg) {
@@ -102,6 +151,15 @@ struct Session {
     asked: Cell<bool>,
     /// Сервер не берёт сохранённые пароли, спрашиваем окном Windows.
     prompt: Cell<bool>,
+    /// Ждёт, пока закроется окно Windows с паролем для другого сервера.
+    queued: Cell<bool>,
+    /// Когда окно Windows с паролем видели в последний раз.
+    dialog_at: Cell<Instant>,
+    park: HWND,
+    /// Подключён сразу ко всем мониторам.
+    multi: Cell<bool>,
+    /// Уже разворачивался на все мониторы: второй раз сам не лезет.
+    spanned: Cell<bool>,
     net: Cell<(u32, i32)>,
     rect: Cell<Option<Rect>>,
     shown: Cell<bool>,
@@ -118,22 +176,26 @@ struct Session {
 
 #[derive(Serialize, Clone)]
 #[serde(rename_all = "camelCase")]
-struct Status {
-    id: String,
-    phase: &'static str,
+pub struct Status {
+    pub id: String,
+    pub phase: &'static str,
     note: String,
     attempt: u32,
     retry_in: u64,
     up_for: u64,
     rtt: i32,
     quality: u32,
-    detached: bool,
+    pub detached: bool,
+    multi: bool,
 }
 
 struct Engine {
     app: AppHandle,
     main: HWND,
     pump: HWND,
+    /// Окно за краем экрана. Пока главное спрятано, столы живут в нём, иначе они перестают рисоваться.
+    park: HWND,
+    parked: Cell<bool>,
     sessions: RefCell<Vec<Rc<Session>>>,
     /// Последняя раскладка: сеанс может появиться позже неё.
     cells: RefCell<Vec<Place>>,
@@ -149,6 +211,9 @@ struct Engine {
     registered: Cell<bool>,
     dirty: Cell<bool>,
     busy: Cell<bool>,
+    /// Где сейчас панель у верхнего края и до какого времени показывать её без наведения.
+    bar: Cell<Option<RECT>>,
+    bar_until: Cell<Option<Instant>>,
 }
 
 thread_local!(static ENGINE: RefCell<Option<Rc<Engine>>> = const { RefCell::new(None) });
@@ -193,10 +258,16 @@ pub fn start(app: AppHandle, main: HWND, hotkeys: bool) -> Result<()> {
             Some(instance), None,
         )?;
         PUMP.store(pump.0 as isize, Ordering::Relaxed);
+        let park = CreateWindowExW(
+            WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, PUMP_CLASS, w!(""), WS_POPUP | WS_CLIPCHILDREN, AWAY, 0, 1920, 1080, None, None,
+            Some(instance), None,
+        )?;
         let engine = Engine {
             app,
             main,
             pump,
+            park,
+            parked: Cell::new(false),
             sessions: Default::default(),
             cells: Default::default(),
             area: Cell::new((1280, 720)),
@@ -210,6 +281,8 @@ pub fn start(app: AppHandle, main: HWND, hotkeys: bool) -> Result<()> {
             registered: Cell::new(false),
             dirty: Cell::new(false),
             busy: Cell::new(false),
+            bar: Cell::new(None),
+            bar_until: Cell::new(None),
         };
         ENGINE.with(|e| *e.borrow_mut() = Some(Rc::new(engine)));
         SetTimer(Some(pump), 1, 100, None);
@@ -284,6 +357,8 @@ unsafe extern "system" fn frame_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARA
             }
             LRESULT(0)
         }
+        // На всех мониторах масштаб у каждого свой, размер окна от него не зависит.
+        WM_DPICHANGED if s.restore.get().is_some() => LRESULT(0),
         WM_DPICHANGED => {
             let r = &*(lp.0 as *const RECT);
             let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -342,6 +417,11 @@ impl Session {
             was_up: Cell::new(false),
             asked: Cell::new(false),
             prompt: Cell::new(false),
+            queued: Cell::new(false),
+            dialog_at: Cell::new(Instant::now()),
+            park: e.park,
+            multi: Cell::new(false),
+            spanned: Cell::new(false),
             net: Cell::new((0, 0)),
             rect: Cell::new(None),
             shown: Cell::new(false),
@@ -388,8 +468,16 @@ impl Session {
     fn drop_control(&self) {
         self.gen.set(self.gen.get() + 1);
         let old = self.control.borrow_mut().take();
-        if let Some(c) = old {
-            c.disconnect();
+        let Some(c) = old else { return };
+        let dialog = unsafe { hint::dialog_of(GetAncestor(self.host, GA_ROOT).0 as isize) };
+        match dialog.filter(|_| self.prompt.get() && matches!(self.phase(), Phase::Connecting)) {
+            Some(dialog) => unsafe {
+                let _ = ShowWindow(c.hwnd, SW_HIDE);
+                let _ = SetParent(c.hwnd, Some(self.park));
+                let _ = PostMessageW(Some(dialog), WM_CLOSE, WPARAM(0), LPARAM(0));
+                LEFT.with_borrow_mut(|l| l.push(c));
+            },
+            None => c.disconnect(),
         }
     }
 
@@ -423,17 +511,31 @@ impl Session {
     /// а компонент не показывает собственных ошибок.
     fn probe(&self, e: &Engine) {
         self.drop_control();
+        self.queued.set(false);
         let (id, gen, target) = (self.id.clone(), self.gen.get(), self.profile.borrow().probe_target());
         let wait = self.patience();
         self.set(e, Phase::Probing, "");
         std::thread::spawn(move || post(Msg::Probe(id, gen, reachable(&target, wait))));
     }
 
+    /// Ждёт пароля. Когда окно закрыто, даём пару секунд: Windows может открыть его ещё раз.
+    fn prompting(&self) -> bool {
+        self.prompt.get() && matches!(self.phase(), Phase::Connecting) && self.dialog_at.get().elapsed() < Duration::from_secs(3)
+    }
+
     fn connect(&self, e: &Engine) {
+        // Несколько окон с паролем разом только запутают: спрашиваем по одному.
+        if self.prompt.get() && e.prompting() {
+            self.queued.set(true);
+            return self.set(e, Phase::Probing, "Ждёт, пока закроется окно Windows с паролем для другого сервера");
+        }
+        self.queued.set(false);
+        self.dialog_at.set(Instant::now());
         // После отмены в окне Windows не показываем его по кругу.
         self.asked.set(self.prompt.get());
         // Сеанс может подключаться и в фоне, тогда берём размер всей сцены.
         let size = self.rect.get().map_or(e.area.get(), |r| (r.w, r.h));
+        self.multi.set(self.profile.borrow().multimon && !self.slow() && unsafe { GetSystemMetrics(SM_CMONITORS) } > 1);
         self.size.set(size);
         self.seen.set(size);
         self.set(e, Phase::Connecting, if self.prompt.get() { "Вставьте пароль в окно Windows: этот сервер не принимает сохранённые" } else { "" });
@@ -444,12 +546,18 @@ impl Session {
                 let c = Rc::new(c);
                 *self.control.borrow_mut() = Some(c.clone());
                 let (profile, password) = (self.profile.borrow().clone(), self.password.borrow().clone());
+                if self.prompt.get() {
+                    tray::show_if_hidden(&e.app);
+                }
                 if self.prompt.get() && !password.is_empty() {
                     let user = profile.user.clone();
                     let hint = hint::Hint { id: self.id.clone(), name: profile.name.clone(), host: profile.host.clone(), user, password: password.clone() };
                     hint::show(&e.app, hint, unsafe { GetAncestor(self.host, GA_ROOT) });
                 }
-                let (size, dpi) = if profile.slow { (policy::small(size), 96) } else { (size, unsafe { GetDpiForWindow(self.host) }) };
+                let (size, dpi) = if self.multi.get() {
+                    let r = desktop();
+                    ((r.w, r.h), unsafe { GetDpiForWindow(e.main) })
+                } else if profile.slow { (policy::small(size), 96) } else { (size, unsafe { GetDpiForWindow(self.host) }) };
                 c.connect(Options {
                     profile: &profile,
                     password: &password,
@@ -457,6 +565,7 @@ impl Session {
                     dpi,
                     grab_keys: self.grab_keys.get(),
                     prompt: self.prompt.get(),
+                    multi: self.multi.get(),
                 })
             });
         if let Err(err) = result {
@@ -480,14 +589,21 @@ impl Session {
                 self.set(e, Phase::Connected { since: Instant::now() }, "");
                 self.guard_at.set(Instant::now() + Duration::from_secs(30));
                 if *e.active.borrow() == self.id && e.front.get() {
-                    self.focus();
+                    if self.multi.get() && !self.spanned.get() {
+                        self.span(e);
+                    } else {
+                        self.focus();
+                    }
                 }
                 self.resize_at.set(Some(Instant::now() + Duration::from_millis(1500)));
                 // Первый снимок для карточки, когда стол успеет нарисоваться.
                 self.shot_at.set(Instant::now() - Duration::from_secs(12));
             }
             Event::LoggedIn => self.resize_at.set(Some(Instant::now() + Duration::from_millis(300))),
-            Event::Asked => self.asked.set(true),
+            Event::Asked => {
+                self.asked.set(true);
+                tray::show_if_hidden(&e.app);
+            }
             Event::Network { quality, rtt } => {
                 self.net.set((quality, rtt));
                 e.dirty.set(true);
@@ -561,6 +677,8 @@ impl Session {
         let visible = self.connected() && self.rect.get().is_some_and(|r| r.w > 0 && r.h > 0);
         unsafe {
             if let (true, Some(r)) = (visible, self.rect.get()) {
+                // Стол всех мониторов в окне другой формы: вписываем, а не растягиваем.
+                let r = if self.multi.get() { r.inscribe(desktop()) } else { r };
                 let cover = if self.window.get().is_some() { 0 } else { e.cover.get() };
                 let region = (cover > 0).then(|| CreateRectRgn(0, cover, r.w, r.h));
                 SetWindowRgn(self.host, region, true);
@@ -585,7 +703,8 @@ impl Session {
         if let Some(png) = capture(self.host, w, h) {
             use base64::Engine as _;
             let url = format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png));
-            let _ = e.app.emit("shot", (&self.id, url));
+            let _ = e.app.emit("shot", (&self.id, &url));
+            SHOTS.lock().unwrap().get_or_insert_default().insert(self.id.clone(), url);
         }
     }
 
@@ -610,8 +729,18 @@ impl Session {
             self.place(e, Rect { x: 0, y: 0, w: r.right, h: r.bottom });
             let _ = ShowWindow(window, SW_SHOW);
         }
+        bar::prepare(&e.app);
         self.focus();
         e.dirty.set(true);
+    }
+
+    /// Занимает все мониторы.
+    fn span(&self, e: &Engine) {
+        self.spanned.set(true);
+        self.detach(e);
+        if self.restore.get().is_none() {
+            self.toggle_full(e);
+        }
     }
 
     fn attach(&self, e: &Engine) {
@@ -628,7 +757,7 @@ impl Session {
     }
 
     /// Полный экран для вынесенного окна.
-    fn toggle_full(&self) {
+    fn toggle_full(&self, e: &Engine) {
         let Some(window) = self.window.get() else { return };
         unsafe {
             if let Some(old) = self.restore.take() {
@@ -639,7 +768,14 @@ impl Session {
                 let mut now = WINDOWPLACEMENT { length: size_of::<WINDOWPLACEMENT>() as u32, ..Default::default() };
                 let _ = GetWindowPlacement(window, &mut now);
                 self.restore.set(Some(now));
-                let r = monitor(window);
+                // Сразу показываем панель: иначе непонятно, как отсюда выйти.
+                e.bar_until.set(Some(Instant::now() + Duration::from_secs(4)));
+                let r = if self.multi.get() {
+                    let d = desktop();
+                    RECT { left: d.x, top: d.y, right: d.x + d.w, bottom: d.y + d.h }
+                } else {
+                    monitor(window)
+                };
                 SetWindowLongW(window, GWL_STYLE, (WS_POPUP | WS_CLIPCHILDREN | WS_VISIBLE).0 as i32);
                 let _ = SetWindowPos(
                     window, Some(HWND_TOP), r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_FRAMECHANGED,
@@ -668,6 +804,7 @@ impl Session {
             rtt,
             quality,
             detached: self.window.get().is_some(),
+            multi: self.multi.get(),
         }
     }
 }
@@ -700,6 +837,11 @@ impl Engine {
         }
         if self.dirty.take() {
             let list: Vec<Status> = self.all().iter().map(|s| s.status()).collect();
+            let brief = |l: &[Status]| l.iter().map(|s| (s.id.clone(), s.phase, s.detached)).collect::<Vec<_>>();
+            let old = std::mem::replace(&mut *STATUSES.lock().unwrap(), list.clone());
+            if brief(&old) != brief(&list) {
+                tray::update(&self.app);
+            }
             let _ = self.app.emit("sessions", list);
         }
         self.busy.set(false);
@@ -732,6 +874,7 @@ impl Engine {
                 };
                 s.attempt.set(0);
                 s.was_up.set(false);
+                s.spanned.set(false);
                 if password.is_none() && s.password.borrow().is_empty() && !s.prompt.get() {
                     s.set(self, Phase::Password, "");
                 } else {
@@ -751,6 +894,7 @@ impl Engine {
                     s.drop_control();
                     hint::hide(&self.app, &id);
                     self.sessions.borrow_mut().retain(|x| x.id != id);
+                    SHOTS.lock().unwrap().get_or_insert_default().remove(&id);
                     let _ = unsafe { DestroyWindow(s.host) };
                     self.dirty.set(true);
                 }
@@ -775,6 +919,21 @@ impl Engine {
             Msg::Attach(id) => {
                 if let Some(s) = self.find(&id) {
                     s.attach(self);
+                }
+            }
+            Msg::Span(id) => {
+                if let Some(s) = self.find(&id) {
+                    s.span(self);
+                }
+            }
+            Msg::Toggle(id) => {
+                if let Some(s) = self.find(&id) {
+                    s.toggle_full(self);
+                }
+            }
+            Msg::Minimize(id) => {
+                if let Some(window) = self.find(&id).and_then(|s| s.window.get()) {
+                    let _ = unsafe { ShowWindow(window, SW_MINIMIZE) };
                 }
             }
             Msg::CtrlAltDel(id) => {
@@ -836,21 +995,47 @@ impl Engine {
                     }
                 }
             }
+            Msg::Refresh => self.dirty.set(true),
             Msg::Quit => {
                 for s in self.all() {
                     s.drop_control();
                 }
                 hint::forget_copied();
+                let left = LEFT.take();
+                if !left.is_empty() {
+                    // Обычный выход ждал бы, пока закроют окно Windows с паролем. Данные уже на диске.
+                    std::mem::forget(left);
+                    drop(self.app.remove_tray_by_id("main"));
+                    let _ = unsafe { TerminateProcess(GetCurrentProcess(), 0) };
+                }
                 self.app.exit(0);
             }
         }
     }
 
+    fn dialog(&self) -> bool {
+        let owners = self.all().into_iter().map(|s| s.host).chain([self.main]);
+        owners.into_iter().any(|h| unsafe { hint::dialog_of(GetAncestor(h, GA_ROOT).0 as isize) }.is_some())
+    }
+
+    /// Открыто окно с паролем или вот-вот откроется.
+    fn prompting(&self) -> bool {
+        self.all().iter().any(|s| s.prompting()) || self.dialog()
+    }
+
     fn tick(&self) {
         let now = Instant::now();
+        self.park();
+        let left = LEFT.with_borrow(|l| !l.is_empty());
+        if (left || self.all().iter().any(|s| s.prompt.get() && matches!(s.phase(), Phase::Connecting))) && self.dialog() {
+            self.all().iter().for_each(|s| s.dialog_at.set(now));
+        } else if left {
+            drop(LEFT.take());
+        }
         for s in self.all() {
             match s.phase() {
                 Phase::Waiting { until } if now >= until => s.probe(self),
+                Phase::Probing if s.queued.get() && !self.prompting() => s.connect(self),
                 Phase::Connected { since } => {
                     if s.slow() {
                         // Компонент может пересоздать окно ввода, поэтому проверяем постоянно.
@@ -867,7 +1052,7 @@ impl Engine {
                         s.resize_at.set(None);
                         s.fit();
                     }
-                    if s.shown.get() && now - s.shot_at.get() > Duration::from_secs(15) {
+                    if (s.shown.get() || LIVE.load(Ordering::Relaxed)) && now - s.shot_at.get() > Duration::from_secs(15) {
                         s.shoot(self);
                     }
                 }
@@ -875,6 +1060,7 @@ impl Engine {
             }
         }
         self.track_focus();
+        self.track_bar();
         if self.full.get() {
             self.track_edge();
         }
@@ -919,6 +1105,61 @@ impl Engine {
         }
     }
 
+    /// Ради картинок в виджете столы продолжают рисоваться, даже когда главное окно в трее.
+    /// Медленную сеть не трогаем: там дорога каждая картинка.
+    fn park(&self) {
+        let gone = unsafe { !IsWindowVisible(self.main).as_bool() || IsIconic(self.main).as_bool() };
+        let want = gone && LIVE.load(Ordering::Relaxed);
+        if !want && !self.parked.get() {
+            return;
+        }
+        if self.parked.replace(want) != want {
+            let _ = unsafe { ShowWindow(self.park, if want { SW_SHOWNOACTIVATE } else { SW_HIDE }) };
+        }
+        for s in self.all().iter().filter(|s| s.window.get().is_none()) {
+            let parent = if want && !s.slow() { self.park } else { self.main };
+            unsafe {
+                if GetAncestor(s.host, GA_PARENT) != parent {
+                    let _ = SetParent(s.host, Some(parent));
+                    s.show(self);
+                }
+            }
+        }
+    }
+
+    /// То же для вынесенного окна во весь экран: своя панель поверх него.
+    fn track_bar(&self) {
+        let top = unsafe { GetForegroundWindow() };
+        let full = self.all().into_iter().find(|s| s.window.get() == Some(top) && s.restore.get().is_some());
+        let Some(s) = full else {
+            if self.bar.take().is_some() {
+                bar::hide(&self.app);
+            }
+            return;
+        };
+        let mut p = POINT::default();
+        let _ = unsafe { GetCursorPos(&mut p) };
+        let started = self.bar_until.get().is_some_and(|t| Instant::now() < t);
+        match self.bar.get() {
+            Some(r) => {
+                let near = p.x >= r.left - 20 && p.x < r.right + 20 && p.y < r.bottom + 8;
+                if !near && !started {
+                    self.bar.set(None);
+                    bar::hide(&self.app);
+                }
+            }
+            None => {
+                let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                let _ = unsafe { GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info) };
+                let screen = info.rcMonitor;
+                let middle = (screen.left + screen.right) / 2;
+                if started || p.y < screen.top + 2 && (p.x - middle).abs() < (screen.right - screen.left) / 4 {
+                    self.bar.set(bar::show(&self.app, screen, &s.id, &s.profile.borrow().name));
+                }
+            }
+        }
+    }
+
     /// Клавиши берём, только пока активно наше окно, чтобы не мешать другим программам.
     fn register(&self, on: bool) {
         let mods = MOD_CONTROL | MOD_ALT;
@@ -936,7 +1177,7 @@ impl Engine {
         let top = unsafe { GetForegroundWindow() };
         if id == 22 {
             if let Some(s) = self.all().iter().find(|s| s.window.get() == Some(top)) {
-                return s.toggle_full();
+                return s.toggle_full(self);
             }
         } else if top != self.main {
             let _ = unsafe { SetForegroundWindow(self.main) };
@@ -950,7 +1191,7 @@ impl Session {
     fn fit(&self) {
         let Some(r) = self.rect.get() else { return };
         // Новое разрешение заставило бы сервер прислать весь стол заново, поэтому только масштаб.
-        if self.slow() || (r.w, r.h) == self.size.get() || r.w < 200 || r.h < 200 {
+        if self.slow() || self.multi.get() || (r.w, r.h) == self.size.get() || r.w < 200 || r.h < 200 {
             return;
         }
         let c = self.control.borrow().clone();
@@ -962,9 +1203,15 @@ impl Session {
     }
 }
 
-fn reachable((host, port): &(String, u16), wait: Duration) -> bool {
+pub fn reachable((host, port): &(String, u16), wait: Duration) -> bool {
     let Ok(addrs) = (host.as_str(), *port).to_socket_addrs() else { return false };
     addrs.take(4).any(|a| TcpStream::connect_timeout(&a, wait).is_ok())
+}
+
+/// Общая область всех мониторов.
+fn desktop() -> Rect {
+    let m = |i| unsafe { GetSystemMetrics(i) };
+    Rect { x: m(SM_XVIRTUALSCREEN), y: m(SM_YVIRTUALSCREEN), w: m(SM_CXVIRTUALSCREEN), h: m(SM_CYVIRTUALSCREEN) }
 }
 
 fn monitor(window: HWND) -> RECT {
@@ -1022,4 +1269,18 @@ fn capture(window: HWND, w: i32, h: i32) -> Option<Vec<u8>> {
     enc.set_compression(png::Compression::Fast);
     enc.write_header().ok()?.write_image_data(&rgb).ok()?;
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Rect;
+
+    #[test]
+    fn wide_desktop_fits_any_window() {
+        let at = |x, y, w, h| Rect { x, y, w, h };
+        let two = at(-1920, 0, 3840, 1200);
+        assert_eq!(at(256, 40, 960, 700).inscribe(two), at(256, 240, 960, 300));
+        assert_eq!(at(0, 0, 960, 150).inscribe(two), at(240, 0, 480, 150));
+        assert_eq!(at(0, 0, 3840, 1200).inscribe(two), at(0, 0, 3840, 1200));
+    }
 }
