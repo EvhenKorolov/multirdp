@@ -1782,7 +1782,9 @@ fn grab(window: HWND, w: i32, h: i32, print: bool) -> Option<Vec<u8>> {
         }
     }
     let rgb: Vec<u8> = pixels.as_chunks::<4>().0.iter().flat_map(|p| [p[2], p[1], p[0]]).collect();
-    if rgb.as_chunks::<3>().0.windows(2).all(|p| p[0] == p[1]) {
+    // Верхний край не считаем: там может быть полоса метки.
+    let top = (th / 16 * tw) as usize;
+    if rgb.as_chunks::<3>().0[top..].windows(2).all(|p| p[0] == p[1]) {
         return None;
     }
     let mut out = Vec::new();

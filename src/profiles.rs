@@ -188,6 +188,8 @@ pub struct Settings {
     pub notify: bool,
     /// Ctrl+Alt+M открывает быстрый переход из любой программы.
     pub jump: bool,
+    /// Вид быстрого перехода: `drum` (барабан), `fan` (веер) или `list`.
+    pub jump_view: String,
     /// Панель стола во весь экран видна всегда, а не только у верхнего края.
     pub bar_pin: bool,
 }
@@ -211,6 +213,7 @@ impl Default for Settings {
             compact: true,
             notify: true,
             jump: true,
+            jump_view: "drum".into(),
             bar_pin: false,
         }
     }

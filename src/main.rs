@@ -476,7 +476,7 @@ fn main() {
             hint::hint_list, hint::hint_password, hint::hint_copy, hint::hint_size, hint::hint_close,
             save_set, remove_set, go_set, to_screen, screens::screens, screens::dropped,
             export_settings, import_settings, journal, clear_journal, has_vpn, open_vpn,
-            save_group, remove_group, bar::bar, autostart, set_autostart, go, hide, engine::shots, widget::reach, widget::widget_size
+            save_group, remove_group, bar::bar, jump::open_jump, autostart, set_autostart, go, hide, engine::shots, widget::reach, widget::widget_size
         ])
         .run(tauri::generate_context!())
         .expect("не удалось запустить приложение");

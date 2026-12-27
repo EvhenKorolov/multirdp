@@ -7,6 +7,7 @@ let version = '', reach = {}, query = '', hasVpn = false, screens = [];
 const sessions = new Map(), shots = new Map();
 
 const ICONS = {
+  deck: 'M8 6h8v12H8zM4 8v8M20 8v8', gear: 'M4 7h9M19 7h1M4 17h1M11 17h9M13 7a3 3 0 1 0 6 0 3 3 0 0 0-6 0M5 17a3 3 0 1 0 6 0 3 3 0 0 0-6 0', look: 'M12 4a8 8 0 1 0 0 16zM12 4a8 8 0 0 1 0 16', key: 'M4 15a4 4 0 1 0 8 0 4 4 0 0 0-8 0M11 12l8-8M16 7l3 3', bell: 'M6 16V11a6 6 0 0 1 12 0v5l2 2H4zM10 21h4', wid: 'M4 5h16v14H4zM13 5v14M13 11h7', keys: 'M3 7h18v10H3zM7 11h.01M11 11h.01M15 11h.01M8 14h8', copy: 'M12 4v11M8 11l4 4 4-4M5 19h14',
   all: 'M5 5l7 7-7 7M12 5l7 7-7 7', fold: 'M6 9l6 6 6-6', home: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z', desk: 'M3 5h18v11H3zM9 20h6M12 16v4', edit: 'M4 20l1-4L16 5l3 3L8 19zM14 7l3 3',
   tiles: 'M4 5h7v14H4zM13 5h7v6h-7zM13 13h7v6h-7z', pop: 'M13 5h6v6M19 5l-8 8M17 14v5H5V7h5', full: 'M4 9V4h5M15 4h5v5M20 15v5h-5M9 20H4v-5',
   star: 'M12 4l2.500 5.100 5.500.8-4 3.900.9 5.500-4.900-2.600-4.900 2.600.9-5.500-4-3.900 5.500-.8z', pin: 'M9 4h6l-1 6 3 3H7l3-3zM12 13v7', plus: 'M12 5v14M5 12h14', set: 'M8 4h12v9H8zM4 9v11h12v-3', rows: 'M4 7h16M4 12h16M4 17h16', cards: 'M4 5h7v6H4zM13 5h7v6h-7zM4 13h7v6H4zM13 13h7v6h-7z',
@@ -218,6 +219,7 @@ function renderBar() {
   $('#acts').replaceChildren(...[
     p && !full && star(p),
     full && tool('pin', settings.bar_pin ? 'Открепить панель' : 'Закрепить панель вверху экрана', () => { setting('bar_pin', !settings.bar_pin); document.body.classList.remove('reveal'); render(); }, String(settings.bar_pin)),
+    p && profiles.length > 1 && tool('deck', 'Другой сервер (Ctrl+Alt+M)', () => call('open_jump')),
     p && opened().length > 1 && tool('tiles', 'Все рядом', () => setTiles(!settings.tiles), settings.tiles),
     live && tool('type', 'Набрать текст из буфера обмена нажатиями клавиш (Ctrl+Alt+Insert)', () => act(page, 'paste')),
     live && tool('keys', 'Отправить Ctrl+Alt+Del', () => act(page, 'cad')),
@@ -280,7 +282,7 @@ async function quick() {
 }
 
 /* ---------- Настройки ---------- */
-const setting = (name, value) => { settings[name] = value; saveSettings(); };
+const setting = (name, value) => { settings[name] = value; saveSettings(); if ($('#page .prefs')) states(); };
 function toggle(name, title, note) {
   const box = h('input', { type: 'checkbox', role: 'switch', 'data-set': name, onchange: e => setting(name, e.target.checked) }); box.checked = settings[name];
   return h('label', { class: 'opt' }, h('span', {}, h('b', {}, title), note && h('small', {}, note)), box);
@@ -290,42 +292,98 @@ function startup() {
   invoke('autostart').then(on => { box.checked = on; });
   return h('label', { class: 'opt' }, h('span', {}, h('b', {}, 'Запускать вместе с Windows'), h('small', {}, 'Окно не открывается, программа ждёт в трее')), box);
 }
-function renderSettings() {
-  // Соседние сеансы обновляются постоянно, а набранное здесь пропасть не должно.
-  const key = JSON.stringify([profiles.map(p => [p.id, p.name, p.host, p.port, p.hue, p.group]), groups.map(g => [g.id, g.name, g.user, g.saved]), jumpReady]);
-  if ($('#page .prefs') && renderSettings.key === key) return;
-  renderSettings.key = key;
+/* Разделы настроек. Каждая запись в body — отдельная строка, по ним работает поиск. */
+function parts() {
   const themes = h('div', { class: 'themes', role: 'radiogroup', 'aria-label': 'Тема' }, ...[['auto', 'Как в Windows'], ['light', 'Светлая'], ['dark', 'Тёмная']].map(([id, name]) =>
     h('button', { role: 'radio', 'data-id': id, 'aria-checked': String(settings.theme === id), onclick: e => {
       setting('theme', id); theme();
       for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-checked', String(b.dataset.id === id));
     } }, h('i', { class: `mini ${id}` }), name)));
   const keys = [[['Ctrl', 'Alt', 'M'], 'Быстрый переход, из любой программы'], [['Ctrl', 'Alt', '1…9'], 'Подключение по номеру в списке'], [['Ctrl', 'Alt', '← →'], 'Соседнее открытое подключение'], [['Ctrl', 'Alt', 'Enter'], 'Во весь экран и обратно'], [['Ctrl', 'Alt', 'Shift', '← →'], 'Перенести стол на соседний монитор'], [['Ctrl', 'Alt', 'Home'], 'Обзор'], [['Ctrl', 'Alt', 'Insert'], 'Набрать текст из буфера обмена нажатиями клавиш'], [['Ctrl', 'Alt', 'End'], 'Ctrl+Alt+Del на удалённом компьютере']];
-  $('#page').replaceChildren(h('div', { class: 'about prefs' },
-    h('h1', {}, 'Настройки'),
-    h('section', {}, h('h2', {}, 'Логины и пароли'), h('p', { class: 'lead' }, 'С ними программа входит сама. Если сервер требует вводить пароль вручную, они появятся в подсказке рядом с окном Windows. Пароли хранит диспетчер учётных данных Windows.'),
-      profiles.length ? h('div', {}, ...loose().map(login), ...groups.flatMap(g => [groupRow(g), ...members(g.id).map(login)])) : h('p', {}, 'Подключений пока нет.'),
-      h('div', { class: 'row' }, h('button', { onclick: () => edit() }, 'Добавить подключение'), h('button', { onclick: () => editGroup() }, 'Добавить группу'), h('button', { class: 'quiet', onclick: importFiles }, 'Импорт файлов .rdp'))),
-    h('section', {}, h('h2', {}, 'Тема'), themes),
-    h('section', {}, h('h2', {}, 'Работа'),
+  const views = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': 'Вид быстрого перехода' }, ...[['drum', 'Барабан'], ['fan', 'Веер'], ['list', 'Список']].map(([id, name]) =>
+    h('button', { role: 'radio', 'data-id': id, 'aria-checked': String(settings.jump_view === id), onclick: e => { setting('jump_view', id); for (const b of e.currentTarget.parentNode.children) b.setAttribute('aria-checked', String(b.dataset.id === id)); } }, name)));
+  const box = (...items) => h('div', { class: 'box' }, ...items);
+  const others = profiles.filter(p => !groups.some(g => g.id === p.group));
+  const only = h('button', { class: 'chip', 'aria-pressed': 'false', onclick: () => { only.setAttribute('aria-pressed', String(only.getAttribute('aria-pressed') !== 'true')); sift(); } });
+  return [
+    { id: 'main', icon: 'gear', name: 'Общие', lead: 'Запуск, трей и обновления.', body: [box(startup(),
       toggle('restore', 'Открывать прошлые подключения при запуске'),
-      toggle('grab_keys', 'Передавать Alt+Tab и клавишу Win на удалённый компьютер', 'Действует со следующего подключения'),
-      toggle('bar_pin', 'Закрепить панель вверху экрана', 'Для стола во весь экран. Стол под панелью становится немного ниже, ничего не закрывая'),
+      toggle('close_to_tray', 'Закрывать в трей', 'Крестик прячет окно, подключения остаются. Выход есть в меню значка'),
+      toggle('auto_update', 'Обновлять программу автоматически', 'Ставит новую версию, когда окно свёрнуто и ничего не открыто'))] },
+    { id: 'look', icon: 'look', name: 'Вид', lead: 'Тема, обзор и переключение серверов.', body: [box(h('div', { class: 'opt wide' }, h('b', {}, 'Тема'), themes),
       toggle('compact', 'Компактный обзор', 'Картинки только у открытых столов, остальные строками'),
+      h('div', { class: 'opt', role: 'group' }, h('span', {}, h('b', {}, 'Быстрый переход'), h('small', {}, 'Окно по Ctrl+Alt+M и кнопке в заголовке стола')), views))] },
+    { cap: 'Подключения' },
+    { id: 'logins', icon: 'key', name: 'Логины и пароли', only, lead: 'С ними программа входит сама. Если сервер требует вводить пароль вручную, они появятся в подсказке рядом с окном Windows. Пароли хранит диспетчер учётных данных Windows.',
+      state: () => { const n = profiles.filter(p => !p.saved).length; only.textContent = `Без пароля: ${n}`; only.hidden = !n && only.getAttribute('aria-pressed') !== 'true'; return !profiles.length ? '' : n ? [`Без пароля: ${n}`, 'warn'] : ['Все пароли сохранены']; },
+      body: [h('div', { class: 'row' }, h('button', { onclick: () => edit() }, 'Добавить подключение'), h('button', { onclick: () => editGroup() }, 'Добавить группу'), h('button', { class: 'quiet', onclick: importFiles }, 'Импорт файлов .rdp'), only),
+        !profiles.length && !groups.length && h('p', { class: 'lead' }, 'Подключений пока нет.'),
+        others.length > 0 && box(groups.length > 0 && h('div', { class: 'grow' }, h('b', {}, 'Без группы')), ...others.map(login)),
+        ...groups.map(g => box(groupRow(g), ...members(g.id).map(login)))].filter(Boolean) },
+    { id: 'desk', icon: 'desk', name: 'Рабочий стол', lead: 'Как ведёт себя открытый стол.', body: [box(
+      toggle('grab_keys', 'Передавать Alt+Tab и клавишу Win на удалённый компьютер', 'Действует со следующего подключения'),
+      toggle('bar_pin', 'Закрепить панель вверху экрана', 'Для стола во весь экран. Стол под панелью становится немного ниже, ничего не закрывая'))] },
+    { id: 'link', icon: 'bell', name: 'Связь', lead: 'Доступность серверов и уведомления.', body: [box(
       toggle('notify', 'Сообщать об обрыве связи', 'Уведомлением Windows, когда программа не на виду'),
-      toggle('probe', 'Проверять, доступны ли серверы', 'Раз в 2 минуты, пока видно окно или виджет'),
-      toggle('auto_update', 'Обновлять программу автоматически', 'Ставит новую версию, когда окно свёрнуто и ничего не открыто')),
-    h('section', {}, h('h2', {}, 'Трей и запуск'), startup(),
-      toggle('close_to_tray', 'Закрывать в трей', 'Крестик прячет окно, подключения остаются. Выход есть в меню значка')),
-    h('section', {}, h('h2', {}, 'Виджет'),
+      toggle('probe', 'Проверять, доступны ли серверы', 'Раз в 2 минуты, пока видно окно или виджет'))] },
+    { cap: 'Под рукой' },
+    { id: 'widget', icon: 'wid', name: 'Виджет', lead: 'Небольшое окно со списком серверов.', state: () => settings.widget ? ['Включён'] : '', body: [box(
       toggle('widget', 'Показывать на экране', 'Нажатие на сервер открывает его рабочий стол. Виджет можно перетащить за верхнюю строку'),
       toggle('widget_tiles', 'Картинки рабочих столов', 'Вместо простого списка, для открытых подключений'),
       toggle('widget_open_only', 'Только открытые подключения'),
-      toggle('widget_top', 'Поверх других окон', 'Над окном во весь экран виджет прячется')),
-    h('section', {}, h('h2', {}, 'Горячие клавиши'), toggle('jump', 'Быстрый переход по Ctrl+Alt+M', jumpReady ? 'Окошко поиска поверх любой программы: пара букв и Enter' : 'Сейчас эти клавиши занимает другая программа'), toggle('hotkeys', 'Остальные клавиши', 'Работают, пока открыто окно программы или рабочий стол'),
-      h('dl', { class: 'keys' }, ...keys.flatMap(([k, what]) => [h('dt', {}, ...k.map(x => h('kbd', {}, x))), h('dd', {}, what)]))),
-    h('section', {}, h('h2', {}, 'Копия настроек'), h('p', { class: 'lead' }, 'Подключения, группы, наборы и настройки в одном файле, чтобы перенести их на другой компьютер. Паролей в файле нет, их нужно будет ввести заново.'),
-      h('div', { class: 'row' }, h('button', { onclick: exportSettings }, 'Сохранить в файл'), h('button', { onclick: importSettings }, 'Загрузить из файла')))));
+      toggle('widget_top', 'Поверх других окон', 'Над окном во весь экран виджет прячется'))] },
+    { id: 'keys', icon: 'keys', name: 'Горячие клавиши', lead: 'Управление без мыши.', state: () => settings.jump && !jumpReady ? ['Ctrl+Alt+M заняты', 'warn'] : '', body: [box(
+      toggle('jump', 'Быстрый переход по Ctrl+Alt+M', jumpReady ? 'Окошко поиска поверх любой программы: пара букв и Enter' : 'Сейчас эти клавиши занимает другая программа'),
+      toggle('hotkeys', 'Остальные клавиши', 'Работают, пока открыто окно программы или рабочий стол')),
+      box(...keys.map(([k, what]) => h('div', { class: 'opt keyrow' }, h('span', {}, what), h('span', { class: 'kb' }, ...k.map(x => h('kbd', {}, x))))))] },
+    { cap: 'Данные' },
+    { id: 'copy', icon: 'copy', name: 'Копия настроек', lead: 'Подключения, группы, наборы и настройки в одном файле, чтобы перенести их на другой компьютер. Паролей в файле нет, их нужно будет ввести заново.',
+      body: [h('div', { class: 'row' }, h('button', { onclick: exportSettings }, 'Сохранить в файл'), h('button', { onclick: importSettings }, 'Загрузить из файла'))] },
+  ];
+}
+function renderSettings() {
+  // Соседние сеансы обновляются постоянно, а набранное здесь пропасть не должно.
+  const key = JSON.stringify([profiles.map(p => [p.id, p.name, p.host, p.port, p.hue, p.group]), groups.map(g => [g.id, g.name, g.user, g.saved]), jumpReady]);
+  if ($('#page .prefs') && renderSettings.key === key) return states();
+  renderSettings.key = key;
+  const query = $('#page .prefs .find')?.value ?? '', list = renderSettings.parts = parts();
+  for (const p of list) if (p.id) {
+    p.node = h('section', { 'data-part': p.id }, h('h2', {}, p.name), h('p', { class: 'lead' }, p.lead), ...p.body);
+    p.button = h('button', { onclick: () => { find.value = ''; renderSettings.at = p.id; sift(); $('#page').scrollTop = 0; } }, icon(p.icon), h('span', {}, p.name, h('small', {})));
+  }
+  const find = h('input', { class: 'find', type: 'search', placeholder: 'Найти настройку', 'aria-label': 'Найти настройку или сервер', spellcheck: 'false', oninput: () => { sift(); $('#page').scrollTop = 0; }, onkeydown: e => { if (e.key === 'Escape' && find.value) { e.stopPropagation(); find.value = ''; sift(); } } });
+  find.value = query;
+  $('#page').replaceChildren(h('div', { class: 'prefs' }, h('h1', {}, 'Настройки'), h('div', { class: 'setup' },
+    h('nav', { 'aria-label': 'Разделы настроек' }, find, ...list.map(p => p.button ?? h('div', { class: 'cap' }, p.cap))), h('div', { class: 'pane' }))));
+  states(); sift();
+}
+/* Подписи под разделами и строки логинов. */
+function states() {
+  for (const r of document.querySelectorAll('#page .pane .login')) r.sync();
+  for (const p of renderSettings.parts) if (p.id) {
+    const [text, kind] = p.state?.() || [''], e = p.button.querySelector('small');
+    e.textContent = text; e.className = kind ?? '';
+  }
+}
+/* Показывает выбранный раздел, а при поиске всё подходящее из всех сразу. */
+function sift() {
+  const query = $('#page .find').value.trim(), all = renderSettings.parts.filter(p => p.id), at = all.find(p => p.id === renderSettings.at) ?? all[0], shown = [];
+  for (const p of all) {
+    const whole = !query || fits(query, [p.name]), empty = p.only?.getAttribute('aria-pressed') === 'true';
+    let any = whole;
+    for (const e of p.node.querySelectorAll('.opt, .login')) {
+      const hit = whole || fits(query, e.terms?.() ?? [e.textContent]);
+      e.hidden = !hit || (empty && !!e.terms && find(e.dataset.id)?.saved); any ||= hit;
+    }
+    for (const e of p.node.querySelectorAll('.box')) { const rows = [...e.querySelectorAll('.opt, .login')]; e.hidden = (!whole || empty) && rows.every(r => r.hidden); }
+    for (const e of p.node.querySelectorAll(':scope > .row, :scope > .lead')) e.hidden = !whole;
+    p.button.setAttribute('aria-current', String(!query && p === at));
+    if (query ? any : p === at) shown.push(p.node);
+  }
+  $('#page .pane').replaceChildren(...(shown.length ? shown : [h('p', { class: 'lead' }, 'Ничего не нашлось.')]));
+  // Пока раздел не был виден, настройку могли поменять в другом месте.
+  for (const e of document.querySelectorAll('[data-set]')) e.checked = settings[e.dataset.set];
+  for (const r of document.querySelectorAll('#page .pane .login')) r.sync();
 }
 async function exportSettings() { if (await call('export_settings')) toast('Копия настроек сохранена'); }
 async function importSettings() {
@@ -336,14 +394,14 @@ async function importSettings() {
   toast(n ? `Настройки загружены. Добавлено подключений: ${n}` : 'Настройки загружены. Новых подключений в файле нет');
 }
 /* Общий логин группы правится в её окне: он действует сразу на несколько строк ниже. */
-const groupRow = g => h('div', { class: 'grow' }, h('div', { class: 'txt' }, h('b', {}, g.name), h('span', {}, g.user ? `Общий логин ${g.user}, пароль ${g.saved ? 'сохранён' : 'не задан'}` : 'Общего логина нет')), h('button', { onclick: () => editGroup(g) }, 'Изменить'));
-/* Строка с логином и паролем одного подключения. */
+const groupRow = g => h('div', { class: 'grow' }, h('div', { class: 'txt' }, h('b', {}, g.name), h('span', {}, g.user ? `Общий логин ${g.user}, пароль ${g.saved ? 'сохранён' : 'не задан'}` : 'Общего логина нет')), h('button', { class: 'quiet', onclick: () => editGroup(g) }, g.user ? 'Изменить' : 'Задать общий логин'));
+/* Строка с логином и паролем одного подключения. Поля открываются по нажатию. */
 function login(p) {
   const user = h('input', { value: p.user, autocomplete: 'off', spellcheck: 'false', placeholder: 'user или DOMAIN\\user', 'aria-label': 'Логин' });
   const pass = h('input', { type: 'password', autocomplete: 'new-password', 'aria-label': 'Пароль' });
   const eye = h('button', { type: 'button', class: 'quiet', onclick: () => { const on = pass.type === 'password'; pass.type = on ? 'text' : 'password'; eye.textContent = on ? 'Скрыть' : 'Показать'; } }, 'Показать');
   const save = h('button', { class: 'primary' }, 'Сохранить'), forget = h('button', { type: 'button', class: 'danger ghost', onclick: () => store('') }, 'Удалить пароль');
-  const state = h('span', { class: 'state' }), now = () => find(p.id) ?? p;
+  const state = h('span', { class: 'state' }), who = h('span', {}), now = () => find(p.id) ?? p;
   const mark = () => {
     const { saved, user: was, group } = now(), shared = groups.find(g => g.id === group && g.user);
     // Пока своего логина нет, работают логин и пароль группы.
@@ -352,6 +410,7 @@ function login(p) {
     pass.disabled = inherits; if (inherits) pass.value = '';
     pass.placeholder = inherits ? 'Из группы' : saved && was ? 'Сохранён' : 'Не задан';
     state.textContent = inherits ? (saved ? 'Пароль группы' : 'У группы нет пароля') : saved ? 'Пароль сохранён' : 'Пароль не задан'; state.classList.toggle('ok', saved);
+    who.textContent = [p.port === 3389 ? p.host : `${p.host}:${p.port}`, was || shared?.user].filter(Boolean).join(' · ');
     save.hidden = !pass.value && user.value.trim() === was; eye.hidden = !pass.value; forget.hidden = !saved || inherits || !!pass.value;
   };
   const store = async password => {
@@ -359,15 +418,27 @@ function login(p) {
     await call('save_profile', { profile: { ...profile, user: user.value.trim() }, password });
     pass.value = ''; pass.type = 'password'; eye.textContent = 'Показать';
     profiles = (await invoke('snapshot')).profiles;
-    user.value = now().user; mark();
+    known = user.value = now().user; mark(); show(false); states();
     const s = sessions.get(p.id);
     if (password !== '' && s && ['password', 'stopped'].includes(s.phase)) open(p.id);
     toast(password === '' ? `Пароль для «${p.name}» удалён` : `Сохранено для «${p.name}»` + (s?.phase === 'connected' ? '. Подействует при следующем подключении.' : ''));
   };
-  const row = h('form', { class: 'login', 'data-hue': p.hue, oninput: mark, onsubmit: e => { e.preventDefault(); if (!save.hidden) store(pass.value || null).catch(() => {}); } },
-    h('div', { class: 'who' }, h('div', { class: 'ico' }, initials(p.name)), h('div', { class: 'txt' }, h('b', {}, p.name), h('span', {}, p.port === 3389 ? p.host : `${p.host}:${p.port}`)), state),
-    h('div', { class: 'cols two' }, h('label', {}, 'Логин', user), h('label', {}, 'Пароль', pass)), h('div', { class: 'row' }, save, eye, forget));
-  mark();
+  let known = p.user;
+  const fields = h('div', { class: 'fields' }, h('div', { class: 'cols two' }, h('label', {}, 'Логин', user), h('label', {}, 'Пароль', pass)),
+    h('div', { class: 'row' }, save, eye, forget, h('button', { type: 'button', class: 'quiet', onclick: () => edit(now()) }, 'Все параметры')));
+  const head = h('button', { type: 'button', class: 'who', onclick: () => show(fields.hidden) }, h('div', { class: 'ico' }, initials(p.name)), h('div', { class: 'txt' }, h('b', {}, p.name), who), state, icon('fold'));
+  const row = h('form', { class: 'login', 'data-id': p.id, 'data-hue': p.hue, oninput: mark, onsubmit: e => { e.preventDefault(); if (!save.hidden) store(pass.value || null).catch(() => {}); } }, head, fields);
+  const show = on => {
+    // Открыта одна строка. Ту, где есть несохранённое, не сворачиваем.
+    if (on) for (const r of document.querySelectorAll('#page .login')) if (r !== row) r.shut();
+    fields.hidden = !on; head.setAttribute('aria-expanded', String(on));
+    if (on) (user.value && !pass.disabled ? pass : user).focus();
+  };
+  row.shut = () => { if (save.hidden) show(false); };
+  row.terms = () => [now().name, now().host, now().user, groups.find(g => g.id === now().group)?.name];
+  // Логин могли поменять в карточке подключения. Набранное здесь не трогаем.
+  row.sync = () => { if (user.value.trim() === known) known = user.value = now().user; mark(); };
+  mark(); show(false);
   return row;
 }
 

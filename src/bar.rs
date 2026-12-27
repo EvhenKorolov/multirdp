@@ -83,6 +83,7 @@ pub fn bar(app: AppHandle, id: String, what: String) {
         "window" => post(Msg::Toggle(id)),
         "paste" => post(Msg::Paste(id)),
         "screen" => post(Msg::Screen(id, To::Step(1))),
+        "jump" => crate::jump::toggle(&app),
         "min" => post(Msg::Minimize(id)),
         "pin" => {
             let settings = {
