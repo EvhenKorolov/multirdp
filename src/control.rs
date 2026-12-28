@@ -20,7 +20,7 @@ pub enum Event {
     Connected,
     LoggedIn,
     Disconnected(i32),
-    /// Показано окно с вопросом о сертификате.
+    /// Windows открыла своё окно: с паролем или с вопросом о сертификате.
     Asked,
     Network { quality: u32, rtt: i32 },
 }
@@ -140,6 +140,9 @@ pub struct Control {
     client: Disp,
     /// Окно-контейнер AtlAxWin.
     pub hwnd: HWND,
+    /// Невидимый владелец окон Windows с паролем и сертификатом. Без него они блокировали бы
+    /// главное окно, а вопрос о сертификате открывался бы за краем экрана, рядом со скрытым столом.
+    pub perch: HWND,
     point: IConnectionPoint,
     cookie: u32,
 }
@@ -157,7 +160,7 @@ pub fn fit(w: i32, h: i32) -> (i32, i32) {
 }
 
 impl Control {
-    pub fn new(host: HWND, size: (i32, i32), on: Box<dyn Fn(Event)>) -> Result<Control> {
+    pub fn new(host: HWND, main: HWND, size: (i32, i32), on: Box<dyn Fn(Event)>) -> Result<Control> {
         type Attach = unsafe extern "system" fn(*mut c_void, HWND, *mut *mut c_void) -> HRESULT;
         unsafe {
             let atl = LoadLibraryW(w!("atl.dll"))?;
@@ -171,6 +174,13 @@ impl Control {
                 WINDOW_EX_STYLE(0), w!("AtlAxWin"), w!(""), WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN | WS_CLIPSIBLINGS,
                 0, 0, size.0, size.1, Some(host), None, None, None,
             )?;
+            // Окно с паролем Windows ставит посреди владельца.
+            let mut at = RECT::default();
+            let _ = GetWindowRect(GetAncestor(host, GA_ROOT), &mut at);
+            let perch = CreateWindowExW(
+                WS_EX_TOOLWINDOW, w!("Static"), w!(""), WS_POPUP | WS_VISIBLE,
+                (at.left + at.right) / 2, (at.top + at.bottom) / 2, 0, 0, Some(main), None, None, None,
+            ).inspect_err(|_| drop(DestroyWindow(hwnd)))?;
             let hooked = (|| {
                 attach(object.as_raw(), hwnd, ptr::null_mut()).ok()?;
                 let sink: IUnknown = Sink(on).into();
@@ -179,8 +189,9 @@ impl Control {
                 Ok((point, cookie))
             })();
             match hooked {
-                Ok((point, cookie)) => Ok(Control { client: Disp(object), hwnd, point, cookie }),
+                Ok((point, cookie)) => Ok(Control { client: Disp(object), hwnd, perch, point, cookie }),
                 Err(e) => {
+                    let _ = DestroyWindow(perch);
                     let _ = DestroyWindow(hwnd);
                     Err(e)
                 }
@@ -270,11 +281,11 @@ impl Control {
         raw.put_bool(63, ask)?; // AllowPromptingForCredentials
         if o.prompt {
             raw.put_bool(45, false)?; // AllowCredentialSaving: этот сервер сохранённое всё равно не примет
-            // UIParentWindowHandle: окно ввода открывается поверх нашего, а не где-то сзади.
-            unsafe {
-                let f: extern "system" fn(*mut c_void, HWND) -> HRESULT = std::mem::transmute(raw.slot(15));
-                f(raw.0.as_raw(), GetAncestor(self.hwnd, GA_ROOT)).ok()?;
-            }
+        }
+        // UIParentWindowHandle: окна Windows открываются поверх нашего, а не где-то сзади.
+        unsafe {
+            let f: extern "system" fn(*mut c_void, HWND) -> HRESULT = std::mem::transmute(raw.slot(15));
+            f(raw.0.as_raw(), self.perch).ok()?;
         }
 
         let (percent, device) = scale(o.dpi);
@@ -345,6 +356,7 @@ impl Drop for Control {
         unsafe {
             let _ = self.point.Unadvise(self.cookie);
             let _ = DestroyWindow(self.hwnd);
+            let _ = DestroyWindow(self.perch);
         }
     }
 }

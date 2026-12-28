@@ -1,12 +1,12 @@
 //! Подсказка с логином и паролем рядом с окном «Безопасность Windows». Заполнить то окно
 //! сама программа не может, Windows это запрещает, поэтому пароль вставляет пользователь.
-//! Окно отдельное: главное на это время заблокировано.
+//! Окно отдельное, чтобы стоять рядом с ним.
 use crate::widget::float;
 use serde::Serialize;
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
-use windows::core::w;
+use windows::core::{w, PCWSTR};
 use windows::Win32::Foundation::{GlobalFree, HANDLE, HGLOBAL, HWND, RECT};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST};
 use windows::Win32::System::DataExchange::*;
@@ -114,8 +114,13 @@ fn window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
 }
 
 pub unsafe fn dialog_of(owner: isize) -> Option<HWND> {
+    owned(owner, w!("Credential Dialog Xaml Host"))
+}
+
+/// Видимое окно этого класса с таким владельцем.
+pub unsafe fn owned(owner: isize, class: PCWSTR) -> Option<HWND> {
     let mut at = None;
-    while let Ok(h) = FindWindowExW(None, at, w!("Credential Dialog Xaml Host"), None) {
+    while let Ok(h) = FindWindowExW(None, at, class, None) {
         if IsWindowVisible(h).as_bool() && GetWindow(h, GW_OWNER).is_ok_and(|o| o.0 as isize == owner) {
             return Some(h);
         }

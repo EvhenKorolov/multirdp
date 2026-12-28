@@ -113,7 +113,7 @@ static SHOTS: Mutex<Option<HashMap<String, String>>> = Mutex::new(None);
 thread_local! {
     /// Компоненты, у которых ещё открыто окно Windows с паролем. Если удалить такой сразу,
     /// он будет ждать закрытия окна и остановит все остальные столы.
-    static LEFT: RefCell<Vec<Rc<Control>>> = const { RefCell::new(Vec::new()) };
+    static LEFT: RefCell<Vec<(Rc<Control>, Instant)>> = const { RefCell::new(Vec::new()) };
 }
 static WIDGET: AtomicBool = AtomicBool::new(false);
 /// На экране есть виджет с картинками столов: снимки нужны и от невидимых сеансов.
@@ -178,9 +178,11 @@ struct Session {
     attempt: Cell<u32>,
     was_up: Cell<bool>,
     asked: Cell<bool>,
+    /// Окно с вопросом о сертификате, которое уже поставили на место.
+    ushered: Cell<isize>,
     /// Сервер не берёт сохранённые пароли, спрашиваем окном Windows.
     prompt: Cell<bool>,
-    /// Ждёт, пока закроется окно Windows с паролем для другого сервера.
+    /// Ждёт, пока закроется окно Windows для другого сервера.
     queued: Cell<bool>,
     /// Имена сервера и домена: подсказываем их, когда логин без домена не принят.
     names: RefCell<Option<domain::Names>>,
@@ -347,6 +349,26 @@ pub fn start(app: AppHandle, main: HWND, hotkeys: bool) -> Result<()> {
         post(Msg::NetChanged);
     });
     Ok(())
+}
+
+/// Открытое окно Windows этого подключения: с паролем или с вопросом о сертификате.
+fn open_dialog(c: &Control) -> Option<HWND> {
+    let owner = c.perch.0 as isize;
+    unsafe { hint::dialog_of(owner).or_else(|| hint::owned(owner, w!("#32770"))) }
+}
+
+/// Просит закрыться окно или самое верхнее из открытых над ним. Закрыть нижнее первым нельзя:
+/// компонент упал бы, вернувшись из верхнего.
+fn dismiss(mut dialog: HWND) {
+    unsafe {
+        while let Some(above) = hint::owned(dialog.0 as isize, w!("#32770")) {
+            dialog = above;
+        }
+        if IsWindowEnabled(dialog).as_bool() {
+            // Как нажатие на крестик: на WM_CLOSE окно с паролем не отвечает.
+            let _ = PostMessageW(Some(dialog), WM_SYSCOMMAND, WPARAM(SC_CLOSE as usize), LPARAM(0));
+        }
+    }
 }
 
 /// Цвет метки, как его хранит Windows: синий, зелёный, красный.
@@ -526,6 +548,7 @@ impl Session {
             attempt: Cell::new(0),
             was_up: Cell::new(false),
             asked: Cell::new(false),
+            ushered: Cell::new(0),
             queued: Cell::new(false),
             names: RefCell::new(None),
             vpn: Cell::new(""),
@@ -616,13 +639,15 @@ impl Session {
         self.gen.set(self.gen.get() + 1);
         let old = self.control.borrow_mut().take();
         let Some(c) = old else { return };
-        let dialog = unsafe { hint::dialog_of(GetAncestor(self.host, GA_ROOT).0 as isize) };
-        match dialog.filter(|_| self.prompt.get() && matches!(self.phase(), Phase::Connecting)) {
+        // Пока открыто окно Windows, компонент ждёт ответа внутри своего вызова: разрушать его нельзя.
+        match open_dialog(&c) {
             Some(dialog) => unsafe {
                 let _ = ShowWindow(c.hwnd, SW_HIDE);
                 let _ = SetParent(c.hwnd, Some(self.park));
-                let _ = PostMessageW(Some(dialog), WM_CLOSE, WPARAM(0), LPARAM(0));
-                LEFT.with_borrow_mut(|l| l.push(c));
+                dismiss(dialog);
+                let ask = hint::owned(c.perch.0 as isize, w!("#32770")).is_some();
+                let until = Instant::now() + Duration::from_secs(ask as u64);
+                LEFT.with_borrow_mut(|l| l.push((c, until)));
             },
             None => c.disconnect(),
         }
@@ -677,7 +702,7 @@ impl Session {
         // Несколько окон с паролем разом только запутают: спрашиваем по одному.
         if self.prompt.get() && e.prompting() {
             self.queued.set(true);
-            return self.set(e, Phase::Probing, "Ждёт, пока закроется окно Windows с паролем для другого сервера");
+            return self.set(e, Phase::Probing, "Ждёт, пока закроется окно Windows для другого сервера");
         }
         self.queued.set(false);
         self.vpn.set("");
@@ -692,7 +717,7 @@ impl Session {
         self.set(e, Phase::Connecting, if self.prompt.get() { "Вставьте пароль в окно Windows: этот сервер не принимает сохранённые" } else { "" });
         let _ = unsafe { SetWindowPos(self.host, None, 0, 0, size.0, size.1, SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE) };
         let (id, gen) = (self.id.clone(), self.gen.get());
-        let result = Control::new(self.host, size, Box::new(move |ev| post(Msg::Rdp(id.clone(), gen, ev))))
+        let result = Control::new(self.host, e.main, size, Box::new(move |ev| post(Msg::Rdp(id.clone(), gen, ev))))
             .and_then(|c| {
                 let c = Rc::new(c);
                 *self.control.borrow_mut() = Some(c.clone());
@@ -703,7 +728,7 @@ impl Session {
                 if self.prompt.get() && !password.is_empty() {
                     let user = profile.user.clone();
                     let hint = hint::Hint { id: self.id.clone(), name: profile.name.clone(), host: profile.host.clone(), user, password: password.clone() };
-                    hint::show(&e.app, hint, unsafe { GetAncestor(self.host, GA_ROOT) });
+                    hint::show(&e.app, hint, c.perch);
                 }
                 let (size, dpi) = if self.multi.get() {
                     let r = desktop();
@@ -722,6 +747,39 @@ impl Session {
         if let Err(err) = result {
             self.drop_control();
             self.set(e, Phase::Stopped, &format!("Не удалось запустить компонент Windows: {}", err.message()));
+        }
+    }
+
+    /// Ставит вопрос о сертификате посреди окна со столом: Windows выбирает место сама и может
+    /// промахнуться мимо экрана. Когда окно закрыто, возвращает фокус программе.
+    fn usher(&self, e: &Engine) {
+        let Some(c) = self.control.borrow().clone() else { return };
+        unsafe {
+            match hint::owned(c.perch.0 as isize, w!("#32770")) {
+                Some(ask) if self.ushered.replace(ask.0 as isize) != ask.0 as isize => {
+                    let (mut r, mut on) = (RECT::default(), RECT::default());
+                    let near = self.window.get().unwrap_or(e.main);
+                    let _ = (GetWindowRect(ask, &mut r), GetWindowRect(near, &mut on));
+                    let mut info = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+                    let _ = GetMonitorInfoW(MonitorFromWindow(near, MONITOR_DEFAULTTONEAREST), &mut info);
+                    let (work, w, h) = (info.rcWork, r.right - r.left, r.bottom - r.top);
+                    let x = ((on.left + on.right - w) / 2).min(work.right - w).max(work.left);
+                    let y = ((on.top + on.bottom - h) / 2).min(work.bottom - h).max(work.top);
+                    let _ = SetWindowPos(ask, Some(HWND_TOP), x, y, 0, 0, SWP_NOSIZE);
+                    if matches!(self.phase(), Phase::Connecting) {
+                        self.set(e, Phase::Connecting, "Windows не знает сертификат сервера. Ответьте в её окне, доверять ли ему");
+                    }
+                }
+                Some(_) => {}
+                None => {
+                    if self.ushered.replace(0) != 0 && matches!(self.phase(), Phase::Connecting) {
+                        self.set(e, Phase::Connecting, "");
+                    }
+                    if GetForegroundWindow() == c.perch && open_dialog(&c).is_none() {
+                        let _ = SetForegroundWindow(self.window.get().unwrap_or(e.main));
+                    }
+                }
+            }
         }
     }
 
@@ -1425,8 +1483,8 @@ impl Engine {
     }
 
     fn dialog(&self) -> bool {
-        let owners = self.all().into_iter().map(|s| s.host).chain([self.main]);
-        owners.into_iter().any(|h| unsafe { hint::dialog_of(GetAncestor(h, GA_ROOT).0 as isize) }.is_some())
+        let live = |s: &Rc<Session>| s.control.borrow().as_ref().is_some_and(|c| open_dialog(c).is_some());
+        self.all().iter().any(live) || LEFT.with_borrow(|l| l.iter().any(|(c, _)| open_dialog(c).is_some()))
     }
 
     /// Открыто окно с паролем или вот-вот откроется.
@@ -1440,10 +1498,26 @@ impl Engine {
         let left = LEFT.with_borrow(|l| !l.is_empty());
         if (left || self.all().iter().any(|s| s.prompt.get() && matches!(s.phase(), Phase::Connecting))) && self.dialog() {
             self.all().iter().for_each(|s| s.dialog_at.set(now));
-        } else if left {
-            drop(LEFT.take());
+        }
+        if left {
+            // Разрушение окон может вернуться сюда же, поэтому список к тому времени уже свободен.
+            // Вопрос о сертификате исчезает раньше, чем компонент заканчивает свой вызов, отсюда
+            // запас времени. Окну с паролем он вреден: Windows успела бы открыть его снова.
+            let over = |(c, until): &mut (Rc<Control>, Instant)| {
+                if unsafe { hint::owned(c.perch.0 as isize, w!("#32770")) }.is_some() {
+                    *until = now + Duration::from_secs(1);
+                }
+                open_dialog(c).is_none() && now >= *until
+            };
+            let done: Vec<_> = LEFT.with_borrow_mut(|l| l.extract_if(.., over).collect());
+            drop(done);
+            // Поверх вопроса мог быть открыт просмотр сертификата, а окно с паролем Windows может
+            // открыть ещё раз: просим, пока не останется ни одного.
+            let open: Vec<_> = LEFT.with_borrow(|l| l.iter().filter_map(|(c, _)| open_dialog(c)).collect());
+            open.into_iter().for_each(dismiss);
         }
         for s in self.all() {
+            s.usher(self);
             match s.phase() {
                 Phase::Waiting { until } if now >= until => s.probe(self),
                 Phase::Probing if s.queued.get() && !self.prompting() => s.connect(self),
