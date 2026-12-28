@@ -6,6 +6,7 @@ function dress(s) {
   root.dataset.theme = s.theme === 'auto' ? (lightWindows.matches ? 'light' : 'dark') : s.theme;
   root.toggleAttribute('data-glass', s.glass);
   if (s.glass) paper();
+  if (document.getElementById('side')) window.__TAURI__.core.invoke('frame', { glass: s.glass, dark: root.dataset.theme === 'dark' }).catch(() => {});
 }
 /* Обои меняются редко: проверяем, когда окно снова на виду, но не чаще раза в 10 секунд. */
 async function paper() {

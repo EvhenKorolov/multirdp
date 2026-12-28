@@ -321,7 +321,7 @@ function parts() {
       toggle('compact', 'Компактный обзор', 'Картинки только у открытых столов, остальные строками'),
       h('div', { class: 'opt', role: 'group' }, h('span', {}, h('b', {}, 'Быстрый переход'), h('small', {}, 'Окно по Ctrl+Alt+M и кнопке в заголовке стола')), views))] },
     { cap: 'Подключения' },
-    { id: 'logins', icon: 'key', name: 'Логины и пароли', only, lead: 'С ними программа входит сама. Если сервер требует вводить пароль вручную, они появятся в подсказке рядом с окном Windows. Пароли хранит диспетчер учётных данных Windows.',
+    { id: 'logins', icon: 'key', name: 'Логины и пароли', only, lead: 'С ними программа входит сама. Если пароль нужно ввести вручную, они появятся в подсказке рядом с окном Windows. Пароли хранит диспетчер учётных данных Windows.',
       state: () => { const n = profiles.filter(p => !p.saved).length; only.textContent = `Без пароля: ${n}`; only.hidden = !n && only.getAttribute('aria-pressed') !== 'true'; return !profiles.length ? '' : n ? [`Без пароля: ${n}`, 'warn'] : ['Все пароли сохранены']; },
       body: [h('div', { class: 'row' }, h('button', { onclick: () => edit() }, 'Добавить подключение'), h('button', { onclick: () => editGroup() }, 'Добавить группу'), h('button', { class: 'quiet', onclick: importFiles }, 'Импорт файлов .rdp'), only),
         !profiles.length && !groups.length && h('p', { class: 'lead' }, 'Подключений пока нет.'),
@@ -364,7 +364,7 @@ function renderSettings() {
   }
   const find = h('input', { class: 'find', type: 'search', placeholder: 'Найти настройку', 'aria-label': 'Найти настройку или сервер', spellcheck: 'false', oninput: () => { sift(); $('#page').scrollTop = 0; }, onkeydown: e => { if (e.key === 'Escape' && find.value) { e.stopPropagation(); find.value = ''; sift(); } } });
   find.value = query;
-  $('#page').replaceChildren(h('div', { class: 'prefs' }, h('h1', {}, 'Настройки'), h('div', { class: 'setup' },
+  $('#page').replaceChildren(h('div', { class: 'prefs' }, h('div', { class: 'setup' }, h('h1', {}, 'Настройки'), h('div', { class: 'top' }),
     h('nav', { 'aria-label': 'Разделы настроек' }, find, ...list.map(p => p.button ?? h('div', { class: 'cap' }, p.cap))), h('div', { class: 'pane' }))));
   states(); sift();
 }
@@ -391,7 +391,10 @@ function sift() {
     p.button.setAttribute('aria-current', String(!query && p === at));
     if (query ? any : p === at) shown.push(p.node);
   }
-  $('#page .pane').replaceChildren(...(shown.length ? shown : [h('p', { class: 'lead' }, 'Ничего не нашлось.')]));
+  // Название раздела стоит в одной строке с заголовком страницы, чтобы список разделов и настройки начинались вровень.
+  $('#page .setup .top').replaceChildren(h('h2', {}, query ? 'Результаты поиска' : at.name), h('p', {}, !query ? at.lead : shown.length ? 'Подходящее из всех разделов.' : 'Ничего не нашлось.'));
+  $('#page .pane').classList.toggle('solo', !query);
+  $('#page .pane').replaceChildren(...shown);
   // Пока раздел не был виден, настройку могли поменять в другом месте.
   for (const e of document.querySelectorAll('[data-set]')) e.checked = settings[e.dataset.set];
   for (const r of document.querySelectorAll('#page .pane .login')) r.sync();
@@ -478,15 +481,14 @@ const update = { found: null, busy: '', percent: null, note: '' };
 function renderAbout() {
   const f = update.found, go = h('button', { class: f ? 'primary' : '', disabled: !!update.busy, onclick: runUpdate }, f ? 'Установить' : 'Проверить');
   const state = update.busy === 'check' ? 'Проверяю…' : update.busy === 'install' ? (update.percent == null ? 'Скачиваю…' : `Скачиваю, ${update.percent}%`) : f ? `Доступна версия ${f.version}` : update.note || `Установлена версия ${version}`;
-  const auto = h('input', { type: 'checkbox', onchange: e => { settings.auto_update = e.target.checked; saveSettings(); } }); auto.checked = settings.auto_update;
   const logo = document.querySelector('.brand svg').cloneNode(true), link = (what, text) => h('button', { onclick: () => invoke('open_link', { what }) }, text);
   const day = d => new Date(`${d}T12:00`).toLocaleDateString('ru', { day: 'numeric', month: 'long', year: 'numeric' });
   const top = $('#page').scrollTop;
-  $('#page').replaceChildren(h('div', { class: 'about' },
-    h('section', { class: 'top' }, logo, h('div', {}, h('h1', {}, 'MultiRDP'), h('p', {}, `Версия ${version}. Несколько удалённых рабочих столов в одном окне.`)),
+  $('#page').replaceChildren(h('div', { class: 'about' }, h('h1', {}, 'О программе'),
+    h('section', { class: 'top' }, logo, h('div', {}, h('h2', {}, 'MultiRDP'), h('p', {}, `Версия ${version}. Несколько удалённых рабочих столов в одном окне.`)),
       h('div', { class: 'row' }, link('home', 'Страница на GitHub'), link('issues', 'Сообщить о проблеме'))),
-    h('section', { class: 'upd' }, h('div', {}, h('b', {}, 'Обновления'), h('p', {}, state), f && opened().length ? h('p', {}, 'Программа перезапустится, открытые столы отключатся. Работа на серверах сохранится.') : null), go,
-      h('label', { class: 'check' }, auto, 'Проверять каждые 6 часов и ставить, когда окно свёрнуто и ничего не открыто')),
+    h('div', { class: 'box' }, h('div', { class: 'opt' }, h('span', {}, h('b', {}, 'Обновления'), h('small', {}, state), f && opened().length ? h('small', {}, 'Программа перезапустится, открытые столы отключатся. Работа на серверах сохранится.') : null), go),
+      toggle('auto_update', 'Обновлять автоматически', 'Проверяет каждые 6 часов и ставит, когда окно свёрнуто и ничего не открыто')),
     h('section', {}, h('h2', {}, 'Что нового'), ...CHANGELOG.map(r => h('div', { class: 'rel' }, h('h3', {}, r.version, h('span', {}, day(r.date) + (r.version === version ? ', установлена у вас' : ''))), h('ul', {}, ...r.items.map(t => h('li', {}, t))))))));
   $('#page').scrollTop = top;
 }
@@ -682,6 +684,11 @@ $('#drop').onclick = () => {
   const p = editing;
   ask(`Удалить «${p.name}»?`, 'Сохранённый пароль тоже будет удалён. На удалённом компьютере ничего не изменится.', async () => { $('#edit').close(); sessions.delete(p.id); shots.delete(p.id); await call('remove_profile', { id: p.id }); reload(); });
 };
+/* Есть ли что-то за краями прокрутки: там содержимое тает, а не обрывается. */
+for (const e of [$('#nav'), $('#page')]) {
+  const edges = () => { e.classList.toggle('past', e.scrollTop > 1); e.classList.toggle('more', e.id === 'nav' && e.scrollTop + e.clientHeight < e.scrollHeight - 1); };
+  e.addEventListener('scroll', edges, { passive: true }); new ResizeObserver(edges).observe(e); new MutationObserver(edges).observe(e, { childList: true, subtree: true });
+}
 $('#info').onclick = () => { page = ''; view = 'about'; render(); };
 $('#log').onclick = () => { page = ''; view = 'journal'; render(); };
 $('#prefs').onclick = () => { page = ''; view = 'settings'; render(); };

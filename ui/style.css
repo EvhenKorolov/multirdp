@@ -4,17 +4,23 @@
   --bg: #101315; --side: #15191c; --card: #171c20; --raise: #20272c; --line: #283036; --empty: #2c353b;
   --text: #eceff1; --dim: #98a4ac; --good: #0aac23; --warn: #d28e05; --bad: #eb6263; --badtext: #ff9490; --field: #101315; --work: #d9363f; --test: #1f7bd9;
   --h0: #338ced; --h1: #e76624; --h2: #00a888; --h3: #d28e05; --h4: #e24d8b; --h5: #0aac23;
+  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%2398a4ac' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.500-3.500'/%3E%3C/svg%3E");
 }
 :root[data-theme=light] {
   color-scheme: light;
   --bg: #eff2f3; --side: #e6eaec; --card: #fff; --raise: #f3f5f6; --line: #d6dde1; --empty: #dde3e6;
   --text: #171d20; --dim: #566268; --good: #008a17; --warn: #b87c00; --bad: #d63334; --badtext: #b3201f; --field: #fff;
   --h0: #257de0; --h1: #f47230; --h2: #00b894; --h3: #f2a600; --h4: #ee7fac; --h5: #008a17;
+  --chev: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23566268' stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.5 4.5 6 8l3.500-3.500'/%3E%3C/svg%3E");
 }
 [data-hue="0"] { --hue: var(--h0) } [data-hue="1"] { --hue: var(--h1) } [data-hue="2"] { --hue: var(--h2) }
 [data-hue="3"] { --hue: var(--h3) } [data-hue="4"] { --hue: var(--h4) } [data-hue="5"] { --hue: var(--h5) }
 
-* { box-sizing: border-box; margin: 0; scrollbar-width: thin; scrollbar-color: var(--line) transparent }
+* { box-sizing: border-box; margin: 0 }
+::-webkit-scrollbar { width: 10px; height: 10px } ::-webkit-scrollbar-corner { background: none }
+::-webkit-scrollbar-thumb { border: 3px solid transparent; border-radius: 5px; background: color-mix(in srgb, var(--dim) 45%, transparent) padding-box } ::-webkit-scrollbar-thumb:hover { background-color: var(--dim) }
+/* Прокрученное тает у края, а не обрывается. Классы ставит edges() в app.js */
+#nav, #page { --a: 0px; --z: 0px; mask: linear-gradient(transparent, #000 var(--a), #000 calc(100% - var(--z)), transparent) } .past { --a: 18px !important } .more { --z: 26px !important }
 [hidden] { display: none !important }
 html, body { height: 100% }
 body {
@@ -36,7 +42,7 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 
 /* Боковая панель */
 #side { grid-row: 1 / 3; background: var(--side); border-right: 1px solid var(--line); display: flex; flex-direction: column; min-width: 0; overflow: hidden }
-.brand { display: flex; align-items: center; gap: 12px; height: 56px; padding-left: 16px; flex: none; font-size: 15px }
+.brand { display: flex; align-items: center; gap: 14px; height: 56px; padding-left: 16px; flex: none; font-size: 15px }
 .brand > * { pointer-events: none } .brand svg { width: 32px; height: 32px; flex: none; stroke: #fff; stroke-width: 2.4 } .brand rect { stroke: var(--side); stroke-width: 1.500 }
 .brand .a { fill: var(--h0) } .brand .b { fill: var(--h1) } .brand .c { fill: var(--h2) }
 #nav { flex: 1; overflow: hidden auto; padding: 4px 8px; scrollbar-width: none }
@@ -56,8 +62,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .rail .txt, .rail .item .icon.icon, .rail .brand b, .rail .tools span { display: none } .rail #fold svg { transform: rotate(180deg) }
 .sep { height: 1px; background: var(--line); margin: 8px 6px }
 .tools { padding: 8px; border-top: 1px solid var(--line); flex: none }
-.tools button { display: flex; align-items: center; gap: 14px; width: 100%; height: 38px; background: none; border: 0; padding: 0 0 0 14px; color: var(--dim); font-weight: 500 }
-.tools button:hover { background: var(--raise); color: var(--text) } .tools svg { width: 20px; flex: none }
+.tools button { display: flex; align-items: center; gap: 20px; width: 100%; height: 38px; background: none; border: 0; padding: 0 0 0 14px; color: var(--dim); font-weight: 500 }
+.tools button:hover { background: var(--raise); color: var(--text) } .tools svg { width: 20px; flex: none } #side :focus-visible { outline-offset: -2px }
 
 /* Заголовок окна */
 #bar { display: flex; align-items: center; gap: 8px; padding-left: 28px; color: var(--dim); font-size: 13px; min-width: 0; background: var(--bg) }
@@ -69,8 +75,8 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 .chip.sel { background: var(--raise); border-color: var(--line); color: var(--text) }
 
 /* Обзор */
-#page { overflow-y: auto; padding: 4px 28px 28px }
-#page > header { display: flex; align-items: end; gap: 16px; margin: 14px 0 20px } #page > header div { flex: 1 } #page > header p { color: var(--dim); margin-top: 6px }
+#page { overflow-y: auto; scrollbar-gutter: stable; padding: 4px 18px 28px 28px }
+#page > header { display: flex; align-items: center; gap: 12px; margin: 14px 0 20px } #page > header div { flex: 1 } #page > header p { color: var(--dim); margin-top: 6px }
 .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(268px, 1fr)); gap: 14px }
 .card { background: var(--card); border: 1px solid var(--line); border-radius: 16px; overflow: hidden; cursor: pointer; transition: border-color .15s; min-width: 0 }
 .card:hover, .card:focus-visible { border-color: color-mix(in srgb, var(--hue) 60%, var(--line)) }
@@ -104,15 +110,14 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 
 /* О программе */
 #info { position: relative } #info.sel { background: var(--raise); color: var(--text) } #info.new::after { content: ""; position: absolute; left: 28px; top: 7px; width: 8px; height: 8px; border-radius: 50%; background: var(--h0) }
-.about { max-width: 760px; display: grid; gap: 14px; padding-top: 14px } .about section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 20px 24px; min-width: 0 }
+.about, .prefs { max-width: 1006px } .about { display: grid; gap: 14px; padding-top: 14px } .about > h1, .about > .title { margin-bottom: 6px } .about > section { background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 18px; min-width: 0 }
 .about .top { display: flex; flex-wrap: wrap; align-items: center; gap: 14px 18px } .about .top svg { width: 52px; height: 52px; flex: none; stroke: #fff; stroke-width: 2.4 } .about .top rect { stroke: var(--card); stroke-width: 1.5 } .about .a { fill: var(--h0) } .about .b { fill: var(--h1) } .about .c { fill: var(--h2) }
-.about .top > div { flex: 1 1 220px } .about p { color: var(--dim); margin-top: 4px } .about .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px }
-.about .upd { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 18px } .about .upd > div { flex: 1 1 220px } .about .upd .check { flex-basis: 100%; margin: 0 }
+.about .top > div:not(.row) { flex: 1 1 260px } .about .top h2 { margin: 0 } .about p { color: var(--dim); margin-top: 4px } .about .row { display: flex; flex-wrap: wrap; gap: 8px }
 .rel h3 { font-size: 15px; font-weight: 600; display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 10px } .rel h3 span { color: var(--dim); font-size: 12.5px; font-weight: 400 } .rel ul { margin: 8px 0 0; padding-left: 18px; display: grid; gap: 5px } .rel + .rel { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--line) } .about h2 { margin-bottom: 14px }
 
 /* Группы */
-.gr { display: flex; align-items: center; gap: 6px; height: 34px; margin-top: 8px; padding: 0 6px 0 8px; border-radius: 9px; color: var(--dim); font-size: 12.5px; font-weight: 600; cursor: pointer } .gr:hover, .gr.drop { background: var(--raise); color: var(--text) } .gr b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600 }
-.gr > svg { width: 14px; flex: none; transition: transform .15s } .gr.closed > svg { transform: rotate(-90deg) } .gr .icon { display: none; width: 26px; height: 26px } .gr:hover .icon, .gr:focus-within .icon { display: grid } .gr:hover small, .gr:focus-within small { display: none } .gr small { padding-right: 6px; font-weight: 400 }
+.gr { display: flex; align-items: center; gap: 23px; height: 34px; margin-top: 8px; padding: 0 8px 0 17px; border-radius: 9px; color: var(--dim); font-size: 12.5px; font-weight: 600; cursor: pointer } .gr:hover, .gr.drop { background: var(--raise); color: var(--text) } .gr b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600 }
+.gr > svg { width: 14px; flex: none; transition: transform .15s } .gr.closed > svg { transform: rotate(-90deg) } .gr .icon { display: none; width: 26px; height: 26px } .gr:hover .icon, .gr:focus-within .icon { display: grid } .gr:hover small, .gr:focus-within small { display: none } .gr small { font-weight: 400 }
 .rail .gr { height: 1px; padding: 0; margin: 8px 6px; background: var(--line) } .rail .gr * { display: none }
 .cards > .title { grid-column: 1 / -1; display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin-top: 10px } .cards > .title:first-child { margin-top: 0 } .cards > .title h2 { flex: 1; min-width: 120px; overflow-wrap: anywhere }
 .wid .cap { font-size: 11.5px; font-weight: 600; color: var(--dim); padding: 8px 8px 3px } .wid .cap:first-child { padding-top: 2px }
@@ -136,27 +141,28 @@ html[data-theme=light]:has(> .wid) { --raise: #ffffff8c; --line: #0000001f; --em
 
 /* Настройки */
 #prefs.sel, #log.sel { background: var(--raise); color: var(--text) } input:disabled { opacity: .55 }
-.prefs { container-type: inline-size; padding-top: 14px } .prefs h1 { margin: 6px 0 18px }
-.setup { display: grid; grid-template-columns: 224px minmax(0, 760px); align-items: start; gap: 22px }
-.setup nav { position: sticky; top: 0; display: grid; gap: 2px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 10px }
+.prefs { container-type: inline-size; padding-top: 14px }
+.setup { display: grid; grid-template: "name about" auto "nav pane" auto / 224px minmax(0, 1fr); align-items: start; gap: 14px 22px } .setup h1 { grid-area: name } .setup nav { grid-area: nav } .setup .pane { grid-area: pane }
+.setup .top { grid-area: about; min-height: 67px } .setup h1, .setup .top { align-self: first baseline } .setup .top p { color: var(--dim); margin-top: 4px } .solo > section > h2, .solo > section > h2 + .lead { display: none }
+.setup nav { position: sticky; top: 14px; display: grid; gap: 2px; background: var(--card); border: 1px solid var(--line); border-radius: 16px; padding: 10px }
 .setup .find { height: 36px; margin: 0 0 6px; font-size: 14px } .setup .cap { color: var(--dim); font-size: 12.5px; padding: 12px 10px 4px }
 .setup nav button { display: flex; align-items: center; gap: 11px; min-height: 38px; padding: 6px 10px; border: 0; background: none; color: var(--dim); font-weight: 500; text-align: left } .setup nav button:hover { background: var(--raise); color: var(--text) } .setup nav button svg { width: 18px; flex: none } .setup nav button span { min-width: 0; white-space: normal; line-height: 1.25 }
 .setup nav [aria-current=true] { background: var(--raise); color: var(--text); font-weight: 600 } .setup nav [aria-current=true] svg { color: var(--h0) } .setup nav small { display: block; font-size: 11.5px; font-weight: 400; color: var(--good) } .setup nav small.warn { color: var(--warn) } .setup nav small:empty { display: none }
-.pane { display: grid; gap: 28px } .pane section { display: grid; gap: 12px; min-width: 0 } .pane .lead { color: var(--dim); max-width: 68ch; margin: -6px 0 2px } .pane .row { display: flex; flex-wrap: wrap; gap: 8px }
+.pane { display: grid; gap: 28px } .pane section { display: grid; gap: 12px; min-width: 0 } .pane .lead { color: var(--dim); max-width: 78ch; margin: -6px 0 2px } .pane .row { display: flex; flex-wrap: wrap; gap: 8px }
 .box { background: var(--card); border: 1px solid var(--line); border-radius: 14px; padding: 0 18px; overflow: hidden } .box .opt { border: 0; margin: 0 } .box > :not([hidden]) ~ :not([hidden]) { border-top: 1px solid var(--line) }
-.opt.wide { display: block; padding: 14px 0 } .opt.wide b { display: block; margin-bottom: 10px; font-weight: 500 } .keyrow { cursor: default } .kb { flex: none; display: flex; gap: 4px }
+.opt.wide { display: block; padding: 14px 0 } .opt.wide b { display: block; margin-bottom: 10px; font-weight: 500 } .opt.keyrow { min-height: 50px } .kb { flex: none; display: flex; gap: 4px }
 .chip { border-radius: 99px; color: var(--dim); background: none; margin-left: auto } .chip[aria-pressed=true] { color: var(--text); border-color: var(--h0); background: color-mix(in srgb, var(--h0) 16%, transparent) }
 .grow { display: flex; align-items: center; gap: 12px; min-height: 52px; margin: 0 -18px; padding: 8px 10px 8px 18px; background: var(--raise) } .grow .txt { flex: 1; min-width: 0 } .grow button:hover { background: var(--line) }
 .login { margin: 0 -18px } .login .ico { width: 32px; height: 32px; font-size: 11.5px; color: var(--text); background: color-mix(in srgb, var(--hue) 30%, var(--card)) } .login .ico::after { display: none }
 .who { display: flex; align-items: center; gap: 12px; width: 100%; padding: 9px 18px; border: 0; border-radius: 0; background: none; text-align: left; font-weight: 400 } .who:hover { background: var(--raise) } .who:focus-visible { outline-offset: -2px } .who > svg { width: 16px; flex: none; color: var(--dim); transition: transform .15s } .who[aria-expanded=true] > svg { transform: rotate(180deg) } .who .txt { flex: 1; min-width: 0 }
 .who .state { flex: none; font-size: 12.5px; color: var(--dim); display: flex; align-items: center; gap: 7px } .who .state::before { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--warn) } .who .state.ok::before { background: var(--good) }
 .fields { padding: 4px 18px 16px 62px } .login label { margin: 0 } .login .row { margin-top: 12px }
-@container (max-width: 720px) { .setup { grid-template-columns: minmax(0, 1fr) } .setup nav { position: static; display: flex; flex-wrap: wrap } .setup .find { flex: 1 0 100% } .setup .cap, .setup nav small { display: none } .setup nav button { padding: 6px 12px 6px 9px; min-height: 34px } .fields { padding-left: 18px } }
+@container (max-width: 720px) { .setup { grid-template: "name" "nav" "about" "pane" / minmax(0, 1fr) } .setup .top { min-height: 0 } .setup nav { position: static; display: flex; flex-wrap: wrap } .setup .find { flex: 1 0 100% } .setup .cap, .setup nav small { display: none } .setup nav button { padding: 6px 12px 6px 9px; min-height: 34px } .fields { padding-left: 18px } }
 @container (max-width: 480px) { .who .state { font-size: 0; gap: 0 } }
 .themes { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 12px } .themes button { padding: 8px 8px 10px; border-radius: 12px; background: none; font-weight: 500; color: var(--dim) } .themes button:hover { background: var(--raise) } .themes [aria-checked=true] { color: var(--text); border-color: var(--h0); box-shadow: 0 0 0 1px var(--h0) }
 .mini { display: block; height: 74px; border-radius: 7px; margin-bottom: 9px; border: 1px solid var(--line); --a: #15191c; --b: #101315; --c: #2c353b; background: linear-gradient(var(--c), var(--c)) 85% 24% / 52% 14% no-repeat, linear-gradient(var(--c), var(--c)) 85% 68% / 52% 36% no-repeat, linear-gradient(90deg, var(--a) 28%, var(--b) 28%) }
 .mini.light { --a: #dde3e6; --b: #f7f9fa; --c: #cbd4d9 } .mini.auto { background: linear-gradient(115deg, #f7f9fa 50%, #15191c 50%) }
-.opt { display: flex; align-items: center; gap: 18px; padding: 12px 0; margin: 0; color: var(--text); font-size: 14px; cursor: pointer } .opt + .opt { border-top: 1px solid var(--line) } .opt span { flex: 1 } .opt b { font-weight: 500; display: block } .opt small { color: var(--dim); font-size: 12.5px }
+.opt { display: flex; align-items: center; gap: 24px; min-height: 62px; padding: 10px 0; margin: 0; color: var(--text); font-size: 14px; cursor: pointer } .opt + .opt { border-top: 1px solid var(--line) } .opt span { flex: 1 } .opt b { font-weight: 500; display: block } .opt small { display: block; margin-top: 1px; color: var(--dim); font-size: 12.5px } div.opt { cursor: default }
 .opt input { appearance: none; flex: none; width: 40px; height: 22px; margin: 0; border-radius: 11px; background: var(--empty); position: relative; cursor: pointer; transition: background .15s } .opt input::after { content: ""; position: absolute; left: 3px; top: 3px; width: 16px; height: 16px; border-radius: 50%; background: #fff; transition: transform .15s } .opt input:checked { background: var(--h0) } .opt input:checked::after { transform: translateX(18px) }
 .keys { margin-top: 10px; align-items: center; gap: 9px 18px } .keys dt { display: flex; gap: 4px } kbd { font: 600 12px "Segoe UI", sans-serif; padding: 3px 8px; border-radius: 6px; background: var(--raise); border: 1px solid var(--line); border-bottom-width: 2px }
 
@@ -166,7 +172,7 @@ dialog::backdrop { background: #0009 } #edit { width: 540px } #edit menu { posit
 .sub { color: var(--dim); overflow-wrap: anywhere } .wrong { color: var(--badtext); margin-bottom: 12px }
 label { display: block; color: var(--dim); font-size: 13px; margin-bottom: 12px }
 input:not([type=checkbox]), select, textarea { display: block; width: 100%; height: 41px; margin-top: 4px; font: inherit; font-size: 15px; color: var(--text); background: var(--field); border: 1px solid var(--line); border-radius: 9px; padding: 0 11px; user-select: text }
-select { font-size: 14px; padding: 0 8px } textarea { height: auto; min-height: 62px; padding: 9px 11px; font-size: 14px; resize: vertical } input::placeholder, textarea::placeholder { color: color-mix(in srgb, var(--dim) 70%, transparent) }
+select { appearance: none; font-size: 14px; padding: 0 34px 0 12px; background-image: var(--chev); background-repeat: no-repeat; background-position: right 12px center; background-size: 12px; text-overflow: ellipsis } textarea { height: auto; min-height: 62px; padding: 9px 11px; font-size: 14px; resize: vertical } input::placeholder, textarea::placeholder { color: color-mix(in srgb, var(--dim) 70%, transparent) }
 .cols { display: grid; grid-template-columns: 1fr 92px; gap: 12px } .cols.two { grid-template-columns: 1fr 1fr } .cols label { display: flex; flex-direction: column; justify-content: end }
 .check { display: flex; align-items: center; gap: 10px; color: var(--text); font-size: 14px } .check input { width: 17px; height: 17px; margin: 0; accent-color: var(--h0) }
 .hint { font-size: 12.5px; color: var(--dim); margin: -4px 0 14px }
@@ -179,7 +185,7 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-
 #toast.top { top: 3px; bottom: auto; right: 190px; padding: 6px 12px; border-radius: 9px; font-size: 13px; box-shadow: none }
 .names { display: flex; flex-wrap: wrap; gap: 6px; margin: -4px 0 12px } .names:empty { display: none } .names p { flex-basis: 100%; font-size: 12.5px } .names button { flex: 1; padding: 6px 10px; text-align: left; white-space: normal; overflow-wrap: anywhere } .names small { display: block; color: var(--dim); font-weight: 400 }
 .say .tip { color: var(--text) }
-.journal .title { display: flex; align-items: center; justify-content: space-between } .journal h2 { font-size: 15px; margin-bottom: 6px }
+.journal .title { display: flex; align-items: center; justify-content: space-between; height: 35px } .journal h2 { font-size: 15px; margin-bottom: 6px }
 .jr { display: flex; align-items: center; gap: 12px; padding: 9px 0 } .jr + .jr { border-top: 1px solid var(--line) } .jr time { flex: 0 0 92px; color: var(--dim); font-variant-numeric: tabular-nums; font-size: 13px } .jr .txt { flex: 1; min-width: 0 } .jr .txt b, .jr .txt span { display: block; overflow-wrap: anywhere; white-space: normal } .jr .txt span, .jr small { color: var(--dim); font-size: 12.5px } .jr small { white-space: nowrap }
 .jr .dot { flex: none; width: 8px; height: 8px; border-radius: 50%; background: var(--dim) } .jr.on .dot { background: var(--good) } .jr.bad .dot { background: var(--bad) }
 #map { position: relative; width: 100%; max-height: 260px } #map button { position: absolute; padding: 4px; border-width: 3px; border-color: var(--card); background: var(--raise); display: grid; place-content: center; text-align: center; border-radius: 12px; overflow: hidden } #map button:hover { background: var(--line) } #map b { font-size: 22px } #map small { color: var(--dim); font-weight: 400; white-space: normal }
@@ -192,7 +198,7 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-
 
 /* Метка, заметка и предупреждение */
 .tag { flex: none; font-style: normal; font-size: 11.5px; font-weight: 600; line-height: 20px; padding: 0 8px; border-radius: 6px; background: var(--raise); color: var(--dim) } .tag.work { background: var(--work); color: #fff } .tag.test { background: var(--test); color: #fff }
-.item[data-mark]::before { content: ""; position: absolute; left: -5px; top: 12px; bottom: 12px; width: 3px; border-radius: 3px; background: var(--work) } .item[data-mark=test]::before { background: var(--test) }
+.item[data-mark]::before { content: ""; position: absolute; left: 0; top: 14px; bottom: 14px; width: 3px; border-radius: 3px; background: var(--work) } .item[data-mark=test]::before { background: var(--test) }
 .card .odd, .hint.warn { color: var(--warn) } .card .memo { opacity: .85 } #head .memo { opacity: .8; border-left: 1px solid var(--line); padding-left: 10px }
 
 /* Компактный обзор и наборы */
@@ -207,7 +213,7 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-
 .jumpwin #list { flex: 1; min-height: 0; overflow-y: auto; padding: 8px } .jumpwin .ico::after { border-color: var(--card) } .jumpwin #list > p { color: var(--dim); padding: 14px 12px } .jumpwin .item { padding: 0 12px 0 8px } .jumpwin .item:hover:not(.sel) { background: none }
 .jumpwin footer { display: flex; gap: 18px; padding: 9px 18px; border-top: 1px solid var(--line); color: var(--dim); font-size: 12px }
 
-@media (max-width: 760px) { #page > header { flex-wrap: wrap } #page > header div { flex-basis: 100% } #page > header input { flex: 1 }  #page { padding: 4px 14px 18px } #bar { padding-left: 16px } .cols.two { grid-template-columns: 1fr } .login .cols { gap: 10px } .keys { grid-template-columns: 1fr; gap: 5px } .keys dd { margin-bottom: 8px } }
+@media (max-width: 760px) { #page > header { flex-wrap: wrap } #page > header div { flex-basis: 100% } #page > header input { flex: 1 }  #page { padding: 4px 4px 18px 14px } #bar { padding-left: 16px } .cols.two { grid-template-columns: 1fr } .login .cols { gap: 10px } .keys { grid-template-columns: 1fr; gap: 5px } .keys dd { margin-bottom: 8px } }
 
 /* Колода быстрого перехода */
 .deck #list { position: relative; overflow: hidden; perspective: 1300px; perspective-origin: 50% 40%; cursor: grab; touch-action: none; padding: 0 } .deck #list:active { cursor: grabbing } .deck #list > p { text-align: center; padding-top: 120px }
@@ -221,18 +227,18 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-
 .seg { display: flex; flex: none !important; padding: 3px; gap: 2px; background: var(--field); border: 1px solid var(--line); border-radius: 10px } .seg button { padding: 5px 12px; border: 0; background: none; color: var(--dim); font-weight: 500 } .seg [aria-checked=true] { background: var(--raise); color: var(--text) } .opt[role=group] { cursor: default }
 .keyrow .kb.kb { flex: none } .setup nav button span b { font-weight: inherit } .chip { padding: 7px 14px }
 
-.opt select { width: 178px; height: 36px; margin: 0; flex: none } .opt:has(select) { cursor: default }
+.opt select { width: 190px; height: 38px; margin: 0; flex: none } .opt:has(select) { cursor: default }
 
 /* Стекло: панели просвечивают на размытые обои. --solid остаётся там, где под элементом что-то движется */
-[data-glass] { --bg: transparent; --good: #35cf62; --side: #0f131a80; --card: #1f252f85; --raise: #ffffff1c; --line: #ffffff24; --empty: #ffffff26; --field: #00000047; --text: #f6f8fa; --dim: #c0c9d1; --solid: #232a34; --veil: #0c1017a6; --rim: #ffffff33; --glow: #ffffff14; --base: #161b22; background: var(--base) }
-[data-glass][data-theme=light] { --bg: transparent; --good: #008a17; --side: #ffffff61; --card: #ffffff8f; --raise: #ffffffa6; --line: #1b27331f; --empty: #1b273321; --field: #ffffffa6; --text: #10151a; --dim: #3f4a52; --solid: #f6f8fb; --veil: #ffffff94; --rim: #ffffffd9; --glow: #ffffff66; --base: #dfe6ee }
+[data-glass] { --bg: transparent; --good: #35cf62; --side: #0f131a80; --card: #1f252f85; --raise: #ffffff1c; --line: #ffffff24; --empty: #ffffff26; --field: #00000047; --text: #f6f8fa; --dim: #c0c9d1; --solid: #232a34; --veil: #0e1219bf; --rim: #ffffff33; --glow: #ffffff14; --base: #161b22; background: var(--base) }
+[data-glass][data-theme=light] { --bg: transparent; --good: #008a17; --side: #ffffff61; --card: #ffffff8f; --raise: #ffffffa6; --line: #1b27331f; --empty: #1b273321; --field: #ffffffa6; --text: #10151a; --dim: #3f4a52; --solid: #f6f8fb; --veil: #f4f6faa8; --rim: #ffffffd9; --glow: #ffffff66; --base: #dfe6ee }
 [data-glass] body:not(.wid) { background: none }
-[data-glass] body:not(.wid)::before { content: ""; position: fixed; inset: -60px; z-index: -1; filter: blur(26px) saturate(1.15);
+[data-glass] body:not(.wid)::before { content: ""; position: fixed; inset: -200px; z-index: -1; filter: blur(80px) saturate(1.3);
   background: linear-gradient(var(--veil), var(--veil)), var(--paper, radial-gradient(circle at 12% 8%, #5a8dff, transparent 55%), radial-gradient(circle at 88% 20%, #c77dff, transparent 50%), radial-gradient(circle at 60% 100%, #2fc2b0, transparent 55%)) center / cover }
-[data-glass] :is(.card, .box, .setup nav, .about section, .set, .say, .face, dialog, #toast) { border-color: var(--line); box-shadow: inset 0 1px 0 var(--rim), inset 0 26px 34px -26px var(--glow), 0 10px 28px #0000002e }
+[data-glass] :is(.card, .box, .setup nav, .about section, .set, .say, .face, dialog, #toast) { border-color: var(--line); box-shadow: inset 0 26px 34px -26px var(--glow), 0 10px 28px #0000002e }
 [data-glass] :is(.card, .box, .about section, .setup nav, .say) { border-radius: 22px } [data-glass] .set { border-radius: 99px; padding-left: 4px } [data-glass] .sets .new { border-radius: 99px }
 [data-glass] :is(button:not(.icon, .item, .who, #side *, .win *, .setup nav *, .themes *, .seg *, .set > *, #hues *, #map *, .names *, .w)) { border-radius: 99px }
-[data-glass] :is(.item, .tools button, .setup nav button, .gr) { border-radius: 14px } [data-glass] .item.sel { box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--line) }
+[data-glass] :is(.item, .tools button, .setup nav button, .gr) { border-radius: 14px } [data-glass] .item.sel { box-shadow: inset 0 0 0 1px var(--line) }
 [data-glass] :is(input:not([type=checkbox]), select, textarea) { border-radius: 13px } [data-glass] .jumpwin #q { border-radius: 0 } [data-glass] option { background: var(--solid); color: var(--text) }
 [data-glass] .ico { border-radius: 50% } [data-glass] :is(.on, .busy, .bad) .ico { color: #fff; background: radial-gradient(ellipse 72% 44% at 50% 24%, #ffffff66, transparent), linear-gradient(color-mix(in srgb, var(--hue), #fff 26%), color-mix(in srgb, var(--hue), #000 14%)) } [data-glass] .ico::after { border-color: var(--solid) }
 [data-glass] :is(dialog, #toast, .full #bar) { background: color-mix(in srgb, var(--solid) 82%, transparent); backdrop-filter: blur(24px) saturate(1.4) } [data-glass] dialog { border-radius: 26px } [data-glass] dialog::backdrop { background: #0006 }

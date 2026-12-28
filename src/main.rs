@@ -400,6 +400,15 @@ fn fullscreen(window: tauri::WebviewWindow, on: bool) -> Res<()> {
     window.set_fullscreen(on).map_err(|e| e.to_string())
 }
 
+/// Рамка окна: у стекла спокойная, без него цвет выбирает Windows.
+#[tauri::command]
+fn frame(window: tauri::WebviewWindow, glass: bool, dark: bool) {
+    use windows::Win32::Graphics::Dwm::{DwmSetWindowAttribute, DWMWA_BORDER_COLOR, DWMWA_COLOR_DEFAULT};
+    let color = match (glass, dark) { (false, _) => DWMWA_COLOR_DEFAULT, (_, true) => 0x0046_3f3a, _ => 0x00cd_c6c0 };
+    let Ok(hwnd) = window.hwnd() else { return };
+    let _ = unsafe { DwmSetWindowAttribute(hwnd, DWMWA_BORDER_COLOR, &color as *const _ as _, 4) };
+}
+
 /// Открывает в браузере только наши страницы: адреса страница не передаёт.
 #[tauri::command]
 fn open_link(what: &str) {
@@ -478,7 +487,7 @@ fn main() {
         })
         .invoke_handler(tauri::generate_handler![
             snapshot, save_profile, remove_profile, reorder, save_settings, import_rdp, open, close, password, act,
-            layout, fullscreen, ready, open_link, updates::check_update, updates::install_update,
+            layout, fullscreen, frame, ready, open_link, updates::check_update, updates::install_update,
             hint::hint_list, hint::hint_password, hint::hint_copy, hint::hint_size, hint::hint_close,
             save_set, remove_set, go_set, to_screen, screens::screens, screens::dropped,
             export_settings, import_settings, journal, clear_journal, has_vpn, open_vpn,

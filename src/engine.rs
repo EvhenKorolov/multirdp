@@ -306,6 +306,13 @@ pub fn start(app: AppHandle, main: HWND, hotkeys: bool) -> Result<()> {
             SetWindowLongW(view, GWL_STYLE, style | WS_CLIPSIBLINGS.0 as i32);
             let _ = SetWindowPos(view, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
         }
+        // Полоска Tauri, за которую тянут верхний край окна, ничего не рисует. С этим стилем
+        // она не вырезает кусок страницы, иначе там виден голый фон окна.
+        if let Ok(edge) = FindWindowExW(Some(main), None, w!("TAURI_DRAG_RESIZE_BORDERS"), None) {
+            let style = GetWindowLongW(edge, GWL_EXSTYLE);
+            SetWindowLongW(edge, GWL_EXSTYLE, style | WS_EX_TRANSPARENT.0 as i32);
+            let _ = SetWindowPos(edge, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+        }
         let pump = CreateWindowExW(
             WINDOW_EX_STYLE(0), PUMP_CLASS, w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None,
             Some(instance), None,
