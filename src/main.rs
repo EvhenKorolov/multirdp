@@ -3,14 +3,17 @@
 mod bar;
 mod control;
 mod engine;
+mod glass;
 mod hint;
 mod input;
 mod jump;
 mod notify;
+mod pane;
 mod screens;
 mod startup;
 mod tray;
 mod updates;
+mod wallpaper;
 mod widget;
 
 use engine::{post, Layout, Msg, To};
@@ -465,7 +468,10 @@ fn main() {
                     let _ = window.hide();
                 }
                 WindowEvent::Moved(at) if window.label() == "widget" && engine::widget_ready() => {
-                    db().lock().unwrap().data.widget_at = Some((at.x, at.y));
+                    pane::follow();
+                    if widget::dragging() {
+                        db().lock().unwrap().data.widget_at = Some((at.x, at.y));
+                    }
                 }
                 _ => {}
             }
@@ -476,7 +482,8 @@ fn main() {
             hint::hint_list, hint::hint_password, hint::hint_copy, hint::hint_size, hint::hint_close,
             save_set, remove_set, go_set, to_screen, screens::screens, screens::dropped,
             export_settings, import_settings, journal, clear_journal, has_vpn, open_vpn,
-            save_group, remove_group, bar::bar, jump::open_jump, autostart, set_autostart, go, hide, engine::shots, widget::reach, widget::widget_size
+            save_group, remove_group, bar::bar, jump::open_jump, autostart, set_autostart, go, hide, engine::shots, widget::reach, widget::widget_size, widget::widget_menu, widget::widget_pin,
+            pane::glass_dark, pane::widget_wave, wallpaper::wallpaper
         ])
         .run(tauri::generate_context!())
         .expect("не удалось запустить приложение");

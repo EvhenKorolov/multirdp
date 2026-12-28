@@ -24,5 +24,6 @@ async function draw() {
 const fit = () => invoke('hint_size', { height: [...document.body.children].reduce((a, e) => a + e.getBoundingClientRect().height, 0) + 2 });
 document.querySelector('#x').onclick = () => invoke('hint_close');
 window.__TAURI__.event.listen('hints', draw);
-invoke('snapshot').then(({ settings: { theme } }) => { document.documentElement.dataset.theme = theme === 'auto' ? (matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark') : theme; });
+invoke('snapshot').then(s => dress(s.settings));
+window.__TAURI__.event.listen('settings', ({ payload }) => dress(payload));
 draw();

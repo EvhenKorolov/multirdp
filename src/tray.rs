@@ -1,5 +1,6 @@
 //! Значок в трее: список подключений под рукой, пока главное окно спрятано.
 use crate::engine::{self, post, Msg};
+use crate::widget;
 use multirdp_core::profiles::Store;
 use std::sync::Mutex;
 use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem, Submenu};
@@ -16,20 +17,15 @@ pub fn build(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, e| match e.id.as_ref() {
             "open" => show(app),
             "widget" => {
-                let settings = {
-                    let db = app.state::<Mutex<Store>>();
-                    let mut db = db.lock().unwrap();
-                    db.data.settings.widget ^= true;
-                    let _ = db.save();
-                    db.data.settings.clone()
-                };
-                let _ = app.emit("settings", settings);
+                widget::change(app, |s| s.widget ^= true);
                 update(app);
             }
             "off" => drop(app.emit("off", ())),
             "quit" => post(Msg::Quit),
             id => {
-                if let Some(id) = id.strip_prefix("go:") {
+                if let Some(what) = id.strip_prefix("wid:") {
+                    widget::chosen(app, what);
+                } else if let Some(id) = id.strip_prefix("go:") {
                     go(app, id);
                 } else if let Some(id) = id.strip_prefix("set:") {
                     show(app);

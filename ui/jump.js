@@ -19,7 +19,7 @@ function search() {
 }
 const starts = (i, q) => (i.p ?? i.s).name.toLowerCase().startsWith(q.trim().toLowerCase()) ? 1 : 0;
 function draw() {
-  document.documentElement.dataset.theme = data.settings.theme === 'light' || data.settings.theme === 'auto' && matchMedia('(prefers-color-scheme: light)').matches ? 'light' : 'dark';
+  dress(data.settings);
   const deck = isDeck();
   document.body.classList.toggle('deck', deck); $('#flip').hidden = !deck;
   $('#keys').replaceChildren(el('kbd', '', deck ? '←' : '↑'), ' ', el('kbd', '', deck ? '→' : '↓'), ' выбрать');

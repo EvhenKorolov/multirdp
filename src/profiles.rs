@@ -165,6 +165,8 @@ pub fn split_host(s: &str) -> (String, Option<u16>) {
 pub struct Settings {
     /// auto, dark, light
     pub theme: String,
+    /// Стеклянные панели поверх размытых обоев, с любой темой.
+    pub glass: bool,
     pub restore: bool,
     pub hotkeys: bool,
     /// Alt+Tab и Win уходят на удалённый компьютер.
@@ -180,6 +182,12 @@ pub struct Settings {
     /// Картинки рабочих столов вместо списка.
     pub widget_tiles: bool,
     pub widget_open_only: bool,
+    /// Место у края экрана, номер из `place::NAMES` начиная с 1. 0: где поставили.
+    pub widget_pin: u8,
+    /// Виджет нельзя сдвинуть мышью.
+    pub widget_lock: bool,
+    /// Прозрачность стекла: 0 высокая, 1 средняя, 2 низкая.
+    pub widget_glass: u8,
     /// Проверять, отвечают ли закрытые подключения.
     pub probe: bool,
     /// Закрытые подключения в обзоре строками, без картинок.
@@ -198,6 +206,7 @@ impl Default for Settings {
     fn default() -> Self {
         Settings {
             theme: "auto".into(),
+            glass: false,
             restore: true,
             hotkeys: true,
             grab_keys: false,
@@ -209,6 +218,9 @@ impl Default for Settings {
             widget_top: true,
             widget_tiles: false,
             widget_open_only: false,
+            widget_pin: 0,
+            widget_lock: false,
+            widget_glass: 1,
             probe: true,
             compact: true,
             notify: true,

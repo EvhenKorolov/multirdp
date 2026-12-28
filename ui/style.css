@@ -120,11 +120,16 @@ svg { fill: none; stroke: currentColor; stroke-width: 1.8; stroke-linecap: round
 /* Панель вынесенного стола */
 .topbar { display: flex; align-items: center; gap: 2px; background: var(--card); border: 1px solid var(--line); border-top: 0; padding: 0 6px 0 16px } .topbar b { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap } .topbar button { padding: 6px 11px; font-size: 13px }
 
-/* Виджет */
-.wid { display: flex; flex-direction: column; background: var(--card); border: 1px solid var(--line) } .wid header { display: flex; align-items: center; height: 36px; flex: none; padding: 0 3px 0 12px; font-size: 12.5px; color: var(--dim) } .wid header b { flex: 1; font-weight: 600 } .wid header .icon { width: 28px; height: 28px } .wid header svg { width: 15px }
-.wid main { flex: 1; min-height: 0; overflow: hidden auto; scrollbar-width: none; padding: 0 6px 6px } .wid main > p { color: var(--dim); padding: 6px 8px 10px }
-.w { display: block; width: 100%; padding: 6px; border: 0; background: none; text-align: left; font-weight: 400 } .w + .w { margin-top: 2px } .w:hover { background: var(--raise) } .w .ln { display: flex; align-items: center; gap: 11px } .w .ico::after { border-color: var(--card) }
-.w.big { background: var(--raise) } .w.big + .w, .w + .w.big { margin-top: 6px } .pic { aspect-ratio: 16 / 9; border-radius: 6px; margin-bottom: 7px; background: var(--empty) top / cover } .w.busy .pic, .w.bad .pic { filter: grayscale(.8) }
+/* Виджет: стекло, тень и скругления рисует программа позади прозрачной страницы, здесь только содержимое */
+html:has(> .wid) { background: none; --card: transparent; --raise: #ffffff21; --line: #ffffff33; --empty: #ffffff2b; --text: #fff; --dim: #ffffffb8; --rim: #ffffff3d; --ring: #2b2f38 }
+html[data-theme=light]:has(> .wid) { --raise: #ffffff8c; --line: #0000001f; --empty: #00000017; --text: #0f1215; --dim: #0f1215b0; --rim: #0000001c; --ring: #f3f5fa }
+.wid { display: flex; flex-direction: column; background: none; border-radius: 24px } .wid header { display: flex; align-items: center; gap: 6px; height: 48px; flex: none; padding: 4px 11px 0 18px; font-size: 14px; color: var(--text) } .wid header b { flex: 1; font-weight: 650 }
+.wid header .icon { width: 28px; height: 28px; border-radius: 50%; background: var(--raise); border: 1px solid var(--rim); color: var(--text) } .wid header .icon:hover { background: color-mix(in srgb, var(--raise), #fff 25%) } .wid header svg { width: 13px }
+.wid main { flex: 1; min-height: 0; overflow: hidden auto; scrollbar-width: none; padding: 0 9px 11px } .wid main > p { color: var(--dim); padding: 4px 9px 8px }
+.w { display: block; width: 100%; padding: 6px 8px; border: 1px solid transparent; border-radius: 15px; background: none; text-align: left; font-weight: 400 } .w + .w { margin-top: 2px } .w:hover { background: var(--raise); border-color: var(--rim) } .w .ln { display: flex; align-items: center; gap: 11px }
+.wid .ico { border-radius: 50%; border: 1px solid var(--rim) } .w .ico::after { border-color: var(--ring); right: -2px; bottom: -2px }
+.w.on .ico, .w.busy .ico, .w.bad .ico { color: #fff; border-color: #ffffff8c; background: radial-gradient(ellipse 72% 44% at 50% 24%, #ffffff73, transparent), linear-gradient(color-mix(in srgb, var(--hue), #fff 28%), color-mix(in srgb, var(--hue), #000 14%)) }
+.w.big { padding: 7px; background: var(--raise); border-color: var(--rim); border-radius: 18px } .w.big + .w, .w + .w.big { margin-top: 6px } .pic { aspect-ratio: 16 / 9; border-radius: 12px; margin-bottom: 7px; background: var(--empty) top / cover } .w.busy .pic, .w.bad .pic { filter: grayscale(.8) }
 
 /* Поиск в обзоре */
 #page > header input { width: 250px; flex: 0 1 250px; min-width: 120px; margin: 0; height: 38px; font-size: 14px } .up .dot { background: none; box-shadow: inset 0 0 0 2px var(--good) } .cards > .none { grid-column: 1 / -1; color: var(--dim); padding: 24px 0; display: grid; gap: 12px; justify-items: start }
@@ -215,5 +220,25 @@ dl { display: grid; grid-template-columns: max-content 1fr; gap: 6px 16px; font-
 .cap3 { display: flex; align-items: center; gap: 10px; height: 62px; flex: none; padding: 0 16px } .cap3 .txt { flex: 1; min-width: 0 } .card3.on .cap3 .txt span { color: var(--good) } .card3.bad .cap3 .txt span { color: var(--badtext) }
 .seg { display: flex; flex: none !important; padding: 3px; gap: 2px; background: var(--field); border: 1px solid var(--line); border-radius: 10px } .seg button { padding: 5px 12px; border: 0; background: none; color: var(--dim); font-weight: 500 } .seg [aria-checked=true] { background: var(--raise); color: var(--text) } .opt[role=group] { cursor: default }
 .keyrow .kb.kb { flex: none } .setup nav button span b { font-weight: inherit } .chip { padding: 7px 14px }
+
+.opt select { width: 178px; height: 36px; margin: 0; flex: none } .opt:has(select) { cursor: default }
+
+/* Стекло: панели просвечивают на размытые обои. --solid остаётся там, где под элементом что-то движется */
+[data-glass] { --bg: transparent; --good: #35cf62; --side: #0f131a80; --card: #1f252f85; --raise: #ffffff1c; --line: #ffffff24; --empty: #ffffff26; --field: #00000047; --text: #f6f8fa; --dim: #c0c9d1; --solid: #232a34; --veil: #0c1017a6; --rim: #ffffff33; --glow: #ffffff14; --base: #161b22; background: var(--base) }
+[data-glass][data-theme=light] { --bg: transparent; --good: #008a17; --side: #ffffff61; --card: #ffffff8f; --raise: #ffffffa6; --line: #1b27331f; --empty: #1b273321; --field: #ffffffa6; --text: #10151a; --dim: #3f4a52; --solid: #f6f8fb; --veil: #ffffff94; --rim: #ffffffd9; --glow: #ffffff66; --base: #dfe6ee }
+[data-glass] body:not(.wid) { background: none }
+[data-glass] body:not(.wid)::before { content: ""; position: fixed; inset: -60px; z-index: -1; filter: blur(26px) saturate(1.15);
+  background: linear-gradient(var(--veil), var(--veil)), var(--paper, radial-gradient(circle at 12% 8%, #5a8dff, transparent 55%), radial-gradient(circle at 88% 20%, #c77dff, transparent 50%), radial-gradient(circle at 60% 100%, #2fc2b0, transparent 55%)) center / cover }
+[data-glass] :is(.card, .box, .setup nav, .about section, .set, .say, .face, dialog, #toast) { border-color: var(--line); box-shadow: inset 0 1px 0 var(--rim), inset 0 26px 34px -26px var(--glow), 0 10px 28px #0000002e }
+[data-glass] :is(.card, .box, .about section, .setup nav, .say) { border-radius: 22px } [data-glass] .set { border-radius: 99px; padding-left: 4px } [data-glass] .sets .new { border-radius: 99px }
+[data-glass] :is(button:not(.icon, .item, .who, #side *, .win *, .setup nav *, .themes *, .seg *, .set > *, #hues *, #map *, .names *, .w)) { border-radius: 99px }
+[data-glass] :is(.item, .tools button, .setup nav button, .gr) { border-radius: 14px } [data-glass] .item.sel { box-shadow: inset 0 1px 0 var(--rim), inset 0 0 0 1px var(--line) }
+[data-glass] :is(input:not([type=checkbox]), select, textarea) { border-radius: 13px } [data-glass] .jumpwin #q { border-radius: 0 } [data-glass] option { background: var(--solid); color: var(--text) }
+[data-glass] .ico { border-radius: 50% } [data-glass] :is(.on, .busy, .bad) .ico { color: #fff; background: radial-gradient(ellipse 72% 44% at 50% 24%, #ffffff66, transparent), linear-gradient(color-mix(in srgb, var(--hue), #fff 26%), color-mix(in srgb, var(--hue), #000 14%)) } [data-glass] .ico::after { border-color: var(--solid) }
+[data-glass] :is(dialog, #toast, .full #bar) { background: color-mix(in srgb, var(--solid) 82%, transparent); backdrop-filter: blur(24px) saturate(1.4) } [data-glass] dialog { border-radius: 26px } [data-glass] dialog::backdrop { background: #0006 }
+[data-glass] #edit menu, [data-glass] .face, [data-glass] .over .icon { background: var(--solid) } [data-glass] .face { border-radius: 22px } [data-glass] .face::after { background: var(--base) }
+[data-glass] .primary { color: var(--solid) }
+[data-glass] .brand rect, [data-glass] .about .top rect { stroke: var(--solid) }
+[data-glass] .mini { border-radius: 10px }
 
 @media (prefers-reduced-motion: reduce) { * { animation: none !important; transition: none !important } }

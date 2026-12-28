@@ -1,27 +1,67 @@
 //! Виджет на экране: состояние подключений и переход к рабочему столу одним нажатием.
 //! Окном управляет один фоновый поток: из синхронных команд WebView2 создавать нельзя.
-use crate::engine;
-use multirdp_core::profiles::{Profile, Store};
+use crate::{engine, pane};
+use multirdp_core::place;
+use multirdp_core::profiles::{Profile, Settings, Store};
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
+use tauri::menu::{CheckMenuItem, Menu, PredefinedMenuItem, Submenu};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 const TICK: Duration = Duration::from_millis(300);
 const PROBE_EVERY: Duration = Duration::from_secs(120);
 const WIDTH: f64 = 270.0;
+/// Отступ от края экрана и расстояние, с которого виджет к нему притягивается.
+const GAP: f64 = 16.0;
+const SNAP: f64 = 48.0;
+/// Прозрачность стекла по порядку настройки `widget_glass`.
+const GLASS: [&str; 3] = ["Высокая", "Средняя", "Низкая"];
 
 /// Какие серверы ответили при последней проверке.
 static REACH: Mutex<Option<HashMap<String, bool>>> = Mutex::new(None);
+/// Виджет тащат мышью, место после этого ещё не разобрали.
+static DRAGGED: AtomicBool = AtomicBool::new(false);
+
+fn button_down() -> bool {
+    unsafe { GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0 }
+}
+
+/// Окно двигает пользователь, а не программа и не Windows.
+pub fn dragging() -> bool {
+    let now = button_down();
+    if now {
+        DRAGGED.store(true, Ordering::Relaxed);
+    }
+    now
+}
+
+/// Меняет настройки вне страницы и рассылает их всем окнам.
+pub fn change(app: &AppHandle, edit: impl FnOnce(&mut Settings)) {
+    let settings = {
+        let db = app.state::<Mutex<Store>>();
+        let mut db = db.lock().unwrap();
+        edit(&mut db.data.settings);
+        let _ = db.save();
+        db.data.settings.clone()
+    };
+    let _ = app.emit("settings", settings);
+}
 
 pub fn run(app: AppHandle) {
     let (mut probed, mut top) = (None::<Instant>, None);
     let mut written = app.state::<Mutex<Store>>().lock().unwrap().data.widget_at;
     let mut asked: Vec<(String, String, u16)> = vec![];
     loop {
+        pane::set_level(app.state::<Mutex<Store>>().lock().unwrap().data.settings.widget_glass);
+        if DRAGGED.load(Ordering::Relaxed) && !button_down() {
+            dropped(&app);
+        }
         let (settings, profiles, at) = {
             let db = app.state::<Mutex<Store>>();
             let db = db.lock().unwrap();
@@ -32,7 +72,10 @@ pub fn run(app: AppHandle) {
         match (settings.widget, window) {
             (true, None) => {
                 if let Ok(w) = create(&app) {
-                    place(&w, at);
+                    settle(&w);
+                    if let Ok(h) = w.hwnd() {
+                        pane::attach(&app, h);
+                    }
                     top = None;
                 }
             }
@@ -43,12 +86,16 @@ pub fn run(app: AppHandle) {
                 }
                 // Поверх игры, фильма или рабочего стола во весь экран виджет не нужен.
                 let want = engine::widget_ready() && !(settings.widget_top && unsafe { covered(&w) });
+                // Мониторы, масштаб и панель задач могли поменяться.
+                settle(&w);
                 if w.is_visible().unwrap_or(false) != want {
                     float(&w, want);
+                    pane::follow();
                 }
             }
             (false, Some(w)) => {
                 engine::set_widget_ready(false);
+                pane::detach();
                 let _ = w.destroy();
             }
             (false, None) => {}
@@ -102,6 +149,11 @@ fn create(app: &AppHandle) -> tauri::Result<WebviewWindow> {
         .title("MultiRDP: виджет")
         .inner_size(WIDTH, 160.0)
         .decorations(false)
+        // Стекло, тень и скругления рисует окно позади, см. pane.rs.
+        .transparent(true)
+        .shadow(false)
+        // Иначе стекло показывало бы сам виджет, а не то, что за ним.
+        .content_protected(true)
         .resizable(false)
         .skip_taskbar(true)
         .focusable(false)
@@ -124,15 +176,128 @@ fn work(monitor: HMONITOR) -> RECT {
     m.rcWork
 }
 
-/// Прежнее место, а если того монитора уже нет, правый верхний угол основного.
-fn place(w: &WebviewWindow, at: Option<(i32, i32)>) {
-    let there = at.filter(|&(x, y)| !unsafe { MonitorFromPoint(POINT { x: x + 40, y: y + 20 }, MONITOR_DEFAULTTONULL) }.is_invalid());
-    let (x, y) = there.unwrap_or_else(|| {
-        let r = work(unsafe { MonitorFromPoint(POINT::default(), MONITOR_DEFAULTTOPRIMARY) });
-        let width = w.outer_size().map_or(WIDTH as i32, |s| s.width as i32);
-        (r.right - width - 20, r.top + 20)
+fn area(monitor: HMONITOR) -> place::Area {
+    let r = work(monitor);
+    (r.left, r.top, r.right, r.bottom)
+}
+
+/// Ставит виджет, где он должен быть: у выбранного края или где оставили. Если тот монитор
+/// отключён, берёт другой, а прежнее место не забывает: монитор может вернуться.
+fn settle(w: &WebviewWindow) {
+    if DRAGGED.load(Ordering::Relaxed) {
+        return;
+    }
+    let (at, pin) = {
+        let db = w.state::<Mutex<Store>>();
+        let db = db.lock().unwrap();
+        (db.data.widget_at, db.data.settings.widget_pin)
+    };
+    let (Ok(size), Ok(now)) = (w.outer_size(), w.outer_position()) else { return };
+    let size = (size.width as i32, size.height as i32);
+    let point = at.map_or(POINT::default(), |(x, y)| POINT { x: x + 40, y: y + 20 });
+    let known = at.is_some() && !unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONULL) }.is_invalid();
+    let area = area(unsafe { MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST) });
+    let to = match at {
+        // Список вырос: нижний край не должен уйти за экран.
+        Some((x, y)) if pin == 0 && known => (x, y.min(area.3 - size.1).max(area.1)),
+        _ => place::spot(area, size, px(w, GAP), if pin == 0 { place::TOP_RIGHT } else { pin }),
+    };
+    if (now.x, now.y) != to {
+        let _ = w.set_position(PhysicalPosition::new(to.0, to.1));
+    }
+}
+
+fn px(w: &WebviewWindow, v: f64) -> i32 {
+    (v * w.scale_factor().unwrap_or(1.0)) as i32
+}
+
+/// Виджет отпустили: рядом с краем он закрепляется, иначе остаётся на месте.
+fn dropped(app: &AppHandle) {
+    DRAGGED.store(false, Ordering::Relaxed);
+    let Some(w) = app.get_webview_window("widget") else { return };
+    let (Ok(own), Ok(size)) = (w.hwnd(), w.outer_size()) else { return };
+    let (at, before) = {
+        let db = app.state::<Mutex<Store>>();
+        let db = db.lock().unwrap();
+        (db.data.widget_at, db.data.settings.widget_pin)
+    };
+    let Some(at) = at else { return };
+    let area = area(unsafe { MonitorFromWindow(own, MONITOR_DEFAULTTONEAREST) });
+    let pin = place::nearest(area, (size.width as i32, size.height as i32), px(&w, GAP), px(&w, SNAP), at);
+    if pin != before {
+        change(app, |s| s.widget_pin = pin);
+    }
+}
+
+/// Закрепляет на том мониторе, где виджет сейчас. 0: открепить и оставить где стоит.
+#[tauri::command]
+pub fn widget_pin(app: AppHandle, pin: u8) {
+    if let Some(w) = app.get_webview_window("widget") {
+        if let Ok(at) = w.outer_position() {
+            app.state::<Mutex<Store>>().lock().unwrap().data.widget_at = Some((at.x, at.y));
+        }
+    }
+    change(&app, |s| s.widget_pin = pin.min(8));
+    if let Some(w) = app.get_webview_window("widget") {
+        settle(&w);
+    }
+}
+
+/// Меню по правой кнопке. Из потока, чтобы страница не ждала, пока оно открыто.
+#[tauri::command]
+pub fn widget_menu(window: WebviewWindow) {
+    std::thread::spawn(move || {
+        let w = window.clone();
+        let _ = window.run_on_main_thread(move || {
+            if let Ok(menu) = menu(w.app_handle()) {
+                let _ = w.popup_menu(&menu);
+            }
+        });
     });
-    let _ = w.set_position(PhysicalPosition::new(x, y));
+}
+
+fn menu(app: &AppHandle) -> tauri::Result<Menu<tauri::Wry>> {
+    let s = app.state::<Mutex<Store>>().lock().unwrap().data.settings.clone();
+    let check = |id: String, text: &str, on: bool| CheckMenuItem::with_id(app, format!("wid:{id}"), text, true, on, None::<&str>);
+    let pin = Submenu::new(app, "Закрепить", true)?;
+    for (i, name) in place::NAMES.iter().enumerate() {
+        pin.append(&check(format!("pin{}", i + 1), name, s.widget_pin as usize == i + 1)?)?;
+    }
+    pin.append(&PredefinedMenuItem::separator(app)?)?;
+    pin.append(&check("pin0".into(), "Свободно", s.widget_pin == 0)?)?;
+    let glass = Submenu::new(app, "Прозрачность", true)?;
+    for (i, name) in GLASS.iter().enumerate() {
+        glass.append(&check(format!("glass{i}"), name, s.widget_glass as usize == i)?)?;
+    }
+    Menu::with_items(app, &[
+        &pin,
+        &check("lock".into(), "Запретить перетаскивание", s.widget_lock)?,
+        &glass,
+        &check("top".into(), "Поверх других окон", s.widget_top)?,
+        &check("tiles".into(), "Картинки рабочих столов", s.widget_tiles)?,
+        &PredefinedMenuItem::separator(app)?,
+        &check("off".into(), "Убрать виджет", false)?,
+    ])
+}
+
+/// Выбрали пункт меню виджета.
+pub fn chosen(app: &AppHandle, what: &str) {
+    match what {
+        "lock" => change(app, |s| s.widget_lock ^= true),
+        "top" => change(app, |s| s.widget_top ^= true),
+        "tiles" => change(app, |s| s.widget_tiles ^= true),
+        "off" => {
+            change(app, |s| s.widget = false);
+            crate::tray::update(app);
+        }
+        _ => {
+            if let Some(pin) = what.strip_prefix("pin").and_then(|n| n.parse().ok()) {
+                widget_pin(app.clone(), pin);
+            } else if let Some(level) = what.strip_prefix("glass").and_then(|n| n.parse().ok()) {
+                change(app, |s| s.widget_glass = level);
+            }
+        }
+    }
 }
 
 /// На мониторе виджета активное окно занимает весь экран.
@@ -163,11 +328,7 @@ pub fn widget_size(window: WebviewWindow, height: f64) {
     let k = window.scale_factor().unwrap_or(1.0);
     let height = height.min((r.bottom - r.top) as f64 / k - 16.0).max(60.0);
     let _ = window.set_size(tauri::LogicalSize::new(WIDTH, height));
-    if let Ok(at) = window.outer_position() {
-        let bottom = at.y + (height * k).round() as i32;
-        if bottom > r.bottom && at.y > r.top {
-            let _ = window.set_position(PhysicalPosition::new(at.x, (r.bottom - (height * k).round() as i32).max(r.top)));
-        }
-    }
+    settle(&window);
+    pane::follow();
     engine::set_widget_ready(true);
 }

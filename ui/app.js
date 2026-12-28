@@ -283,9 +283,15 @@ async function quick() {
 
 /* ---------- Настройки ---------- */
 const setting = (name, value) => { settings[name] = value; saveSettings(); if ($('#page .prefs')) states(); };
-function toggle(name, title, note) {
-  const box = h('input', { type: 'checkbox', role: 'switch', 'data-set': name, onchange: e => setting(name, e.target.checked) }); box.checked = settings[name];
+function toggle(name, title, note, after) {
+  const box = h('input', { type: 'checkbox', role: 'switch', 'data-set': name, onchange: e => { setting(name, e.target.checked); after?.(); } }); box.checked = settings[name];
   return h('label', { class: 'opt' }, h('span', {}, h('b', {}, title), note && h('small', {}, note)), box);
+}
+/* Выбор из списка: в настройке хранится номер строки. */
+function pick(name, title, note, names, save = n => setting(name, n)) {
+  const list = h('select', { 'data-pick': name, onchange: e => save(Number(e.target.value)) }, ...names.map((text, i) => h('option', { value: i }, text)));
+  list.value = settings[name];
+  return h('label', { class: 'opt' }, h('span', {}, h('b', {}, title), note && h('small', {}, note)), list);
 }
 function startup() {
   const box = h('input', { type: 'checkbox', role: 'switch', onchange: e => call('set_autostart', { on: e.target.checked }).catch(() => { box.checked = !box.checked; }) });
@@ -311,6 +317,7 @@ function parts() {
       toggle('close_to_tray', 'Закрывать в трей', 'Крестик прячет окно, подключения остаются. Выход есть в меню значка'),
       toggle('auto_update', 'Обновлять программу автоматически', 'Ставит новую версию, когда окно свёрнуто и ничего не открыто'))] },
     { id: 'look', icon: 'look', name: 'Вид', lead: 'Тема, обзор и переключение серверов.', body: [box(h('div', { class: 'opt wide' }, h('b', {}, 'Тема'), themes),
+      toggle('glass', 'Стекло', 'Полупрозрачные панели поверх размытых обоев рабочего стола. Подходит к любой теме', theme),
       toggle('compact', 'Компактный обзор', 'Картинки только у открытых столов, остальные строками'),
       h('div', { class: 'opt', role: 'group' }, h('span', {}, h('b', {}, 'Быстрый переход'), h('small', {}, 'Окно по Ctrl+Alt+M и кнопке в заголовке стола')), views))] },
     { cap: 'Подключения' },
@@ -328,10 +335,14 @@ function parts() {
       toggle('probe', 'Проверять, доступны ли серверы', 'Раз в 2 минуты, пока видно окно или виджет'))] },
     { cap: 'Под рукой' },
     { id: 'widget', icon: 'wid', name: 'Виджет', lead: 'Небольшое окно со списком серверов.', state: () => settings.widget ? ['Включён'] : '', body: [box(
-      toggle('widget', 'Показывать на экране', 'Нажатие на сервер открывает его рабочий стол. Виджет можно перетащить за верхнюю строку'),
+      toggle('widget', 'Показывать на экране', 'Нажатие на сервер открывает его рабочий стол. Виджет можно перетащить за верхнюю строку, а правая кнопка мыши открывает его меню'),
       toggle('widget_tiles', 'Картинки рабочих столов', 'Вместо простого списка, для открытых подключений'),
       toggle('widget_open_only', 'Только открытые подключения'),
-      toggle('widget_top', 'Поверх других окон', 'Над окном во весь экран виджет прячется'))] },
+      toggle('widget_top', 'Поверх других окон', 'Над окном во весь экран виджет прячется'),
+      pick('widget_pin', 'Место на экране', 'На том мониторе, где виджет сейчас. Рядом с краем он притягивается и сам',
+        ['Свободно', 'Слева вверху', 'Вверху по центру', 'Справа вверху', 'Слева по центру', 'Справа по центру', 'Слева внизу', 'Внизу по центру', 'Справа внизу'], pin => call('widget_pin', { pin })),
+      toggle('widget_lock', 'Запретить перетаскивание', 'Чтобы не сдвинуть виджет случайно'),
+      pick('widget_glass', 'Прозрачность стекла', '', ['Высокая', 'Средняя', 'Низкая']))] },
     { id: 'keys', icon: 'keys', name: 'Горячие клавиши', lead: 'Управление без мыши.', state: () => settings.jump && !jumpReady ? ['Ctrl+Alt+M заняты', 'warn'] : '', body: [box(
       toggle('jump', 'Быстрый переход по Ctrl+Alt+M', jumpReady ? 'Окошко поиска поверх любой программы: пара букв и Enter' : 'Сейчас эти клавиши занимает другая программа'),
       toggle('hotkeys', 'Остальные клавиши', 'Работают, пока открыто окно программы или рабочий стол')),
@@ -680,9 +691,8 @@ async function importFiles() {
 }
 
 /* ---------- Запуск ---------- */
-const light = matchMedia('(prefers-color-scheme: light)');
-function theme() { document.documentElement.dataset.theme = settings.theme === 'auto' ? (light.matches ? 'light' : 'dark') : settings.theme; }
-light.onchange = theme;
+function theme() { dress(settings); }
+lightWindows.onchange = theme;
 async function reload() {
   const s = await invoke('snapshot');
   profiles = s.profiles; groups = s.groups; sets = s.sets; spots = s.spots; jumpReady = s.jump_ready; settings = s.settings; version = s.version;
@@ -745,7 +755,7 @@ function hotkey(id, from) {
   await listen('close', ({ payload }) => close(payload));
   await listen('off', () => $('#off').click());
   await listen('reach', ({ payload }) => { reach = payload; if (!page && !view) renderHome(); });
-  await listen('settings', ({ payload }) => { settings = payload; theme(); for (const e of document.querySelectorAll('[data-set]')) e.checked = settings[e.dataset.set]; if (full) render(); });
+  await listen('settings', ({ payload }) => { settings = payload; theme(); for (const e of document.querySelectorAll('[data-set]')) e.checked = settings[e.dataset.set]; for (const e of document.querySelectorAll('[data-pick]')) e.value = settings[e.dataset.pick]; if (full) render(); });
   await listen('hotkey', ({ payload }) => hotkey(...payload));
   await listen('reveal', ({ payload }) => { document.body.classList.toggle('reveal', payload && full && !settings.bar_pin); renderBar(); sync(); });
   reach = await invoke('reach'); hasVpn = await invoke('has_vpn'); screens = await invoke('screens');

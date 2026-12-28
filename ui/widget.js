@@ -23,8 +23,7 @@ function draw() {
   $('header b').textContent = up ? `Подключено: ${up}` : 'Нет подключений';
   $('#mode').title = settings.widget_tiles ? 'Показать списком' : 'Показать картинки столов';
   $('#mode path').setAttribute('d', settings.widget_tiles ? 'M5 7h14M5 12h14M5 17h14' : 'M4 5h16v6H4zM4 14h16v5H4z');
-  const light = settings.theme === 'light' || settings.theme === 'auto' && matchMedia('(prefers-color-scheme: light)').matches;
-  document.documentElement.dataset.theme = light ? 'light' : 'dark';
+  for (const e of [$('header'), $('header b')]) e.toggleAttribute('data-tauri-drag-region', !settings.widget_lock);
   const row = p => {
     const box = el('button', `w ${look(sessions.get(p.id))}`), txt = el('div', 'txt');
     box.dataset.hue = p.hue; box.title = `Перейти: ${p.name}`;
@@ -40,21 +39,33 @@ function draw() {
   const of = id => list.filter(p => !p.favorite && p.group === id), fav = list.filter(p => p.favorite);
   $('main').replaceChildren(...(fav.length ? [el('div', 'cap', 'Избранное'), ...fav.map(row)] : []), ...list.filter(p => !p.favorite && !groups.some(g => g.id === p.group)).map(row), ...groups.flatMap(g => of(g.id).length ? [el('div', 'cap', g.name), ...of(g.id).map(row)] : []));
   if (!list.length) $('main').append(el('p', '', profiles.length ? 'Открытых столов нет' : 'Добавьте подключение в главном окне'));
-  invoke('widget_size', { height: $('header').offsetHeight + $('main').scrollHeight + 2 });
+  // Меряем сам список, а не окно, иначе после короткого списка окно не сжалось бы.
+  const main = $('main'); main.style.flex = 'none'; const height = $('header').offsetHeight + main.offsetHeight; main.style.flex = '';
+  invoke('widget_size', { height });
 }
 const save = patch => invoke('save_settings', { settings: { ...settings, ...patch } });
 $('#x').onclick = () => save({ widget: false });
 $('#mode').onclick = () => save({ widget_tiles: !settings.widget_tiles });
-addEventListener('contextmenu', e => e.preventDefault());
+addEventListener('contextmenu', e => { e.preventDefault(); invoke('widget_menu'); });
+/* Цвет текста зависит от того, что видно сквозь стекло, а не от темы. */
+const shade = dark => { document.documentElement.dataset.theme = dark ? 'dark' : 'light'; };
+/* Волна по стеклу, когда стол подключился или потерял связь. */
+function wave(next) {
+  for (const [id, s] of next) {
+    const was = sessions.get(id)?.phase;
+    if (was && was !== s.phase && (s.phase === 'connected' || was === 'connected')) return invoke('widget_wave', { good: s.phase === 'connected' });
+  }
+}
 
 async function load() { const s = await invoke('snapshot'); profiles = s.profiles; groups = s.groups; settings = s.settings; draw(); }
 (async () => {
-  await listen('sessions', ({ payload }) => { sessions = new Map(payload.map(s => [s.id, s])); draw(); });
+  await listen('sessions', ({ payload }) => { const next = new Map(payload.map(s => [s.id, s])); wave(next); sessions = next; draw(); });
   await listen('shot', ({ payload: [id, url] }) => { shots[id] = url; last = settings.widget_tiles ? '' : last; draw(); });
   await listen('reach', ({ payload }) => { reach = payload; draw(); });
   await listen('settings', ({ payload }) => { settings = payload; draw(); });
   await listen('profiles', load);
-  matchMedia('(prefers-color-scheme: light)').onchange = () => { last = ''; draw(); };
+  await listen('glass', ({ payload }) => shade(payload));
+  shade(await invoke('glass_dark'));
   reach = await invoke('reach'); shots = await invoke('shots');
   await load();
 })();
